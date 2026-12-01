@@ -73,6 +73,7 @@ export default function Home() {
   const [darkMode, setDarkMode] = useState(() =>
     typeof window !== "undefined" && localStorage.getItem("z-top-dark-mode") === "true",
   );
+  const [liveTime, setLiveTime] = useState("");
   const [view, setView] = useState<View>("Overview");
   const [courseId, setCourseId] = useState<number | "">("");
   const [courseDetailId, setCourseDetailId] = useState<number | null>(null);
@@ -128,6 +129,17 @@ export default function Home() {
   useEffect(() => {
     localStorage.setItem("z-top-dark-mode", String(darkMode));
   }, [darkMode]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setLiveTime(new Date().toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+      }));
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   async function refresh(authToken = token) {
     const result = await api<Data>("/api/dashboard", authToken);
@@ -928,7 +940,7 @@ export default function Home() {
             </button>
             <span className="today-label">
               <Clock3 size={15} />
-              {today}
+              {today}{liveTime && ` · ${liveTime}`}
             </span>
             <div className="profile-menu-anchor" ref={profilePanelRef}>
               <button
