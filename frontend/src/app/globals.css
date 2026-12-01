@@ -483,7 +483,7 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .summary-bullets p { margin: 0; color: #59665d; font-family: var(--font-display); font-size: 12px; line-height: 1.55; }
 .planner-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
 .planner-header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.planner-column { min-height: 185px; border: 1px solid #e4e7df; border-radius: 7px; padding: 12px; background: #f0f1eb; }
+.planner-column { min-height: 185px; border: 1px solid #e4e7df; border-radius: 7px; padding: 12px; background: var(--white); }
 .planner-column[ondragover] { transition: border-color .15s ease, background .15s ease; }
 .planner-column:has(.planner-task[draggable="true"]:active) { border-color: #9cb8a0; }
 .column-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; color: #536057; font-size: 10px; font-weight: 700; }
@@ -912,6 +912,13 @@ html, body, .main-area { background: var(--paper); color: var(--ink); }
 .auth-page.dark-mode .auth-visual-note > p { color: #edf1ff; }
 .app-shell.dark-mode .sidebar { border-color: #2b3553; background: #11162a; }
 .app-shell.dark-mode .wordmark, .app-shell.dark-mode .breadcrumb strong, .app-shell.dark-mode .profile-identity strong, .app-shell.dark-mode .profile-overview dd { color: #edf1ff; }
+.app-shell.dark-mode .profile-menu { border-color: #2b3553; background: #151a2e; box-shadow: 0 14px 38px #00000055; }
+.app-shell.dark-mode .profile-identity .eyebrow, .app-shell.dark-mode .profile-identity span, .app-shell.dark-mode .profile-overview dt { color: #a4afd0; }
+.app-shell.dark-mode .profile-overview > div { background: #1b2642; }
+.app-shell.dark-mode .profile-menu-signout, .app-shell.dark-mode .profile-menu-manage { border-color: #2b3553; color: #b9c5e1; }
+.app-shell.dark-mode .profile-menu-manage { color: #9fc2ff; }
+.app-shell.dark-mode .profile-menu-signout:hover { color: #ff9a91; }
+.app-shell.dark-mode .profile-menu-manage:hover { color: #c0d8ff; }
 .app-shell.dark-mode .workspace-label, .app-shell.dark-mode .sidebar-course-head, .app-shell.dark-mode .breadcrumb, .app-shell.dark-mode .today-label { color: #8795bb; }
 .app-shell.dark-mode .nav-item, .app-shell.dark-mode .course-nav { color: #a4afd0; }
 .app-shell.dark-mode .nav-item:hover, .app-shell.dark-mode .course-nav:hover { background: #1b2642; color: #edf1ff; }
