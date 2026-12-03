@@ -71,11 +71,17 @@ class ChatTurnInput(BaseModel):
 class GeneralChatInput(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     course_id: int | None = None
+    session_id: int | None = None
     document_ids: list[int] | None = None
     history: list[ChatTurnInput] = Field(default_factory=list, max_length=12)
     attachment_name: str | None = Field(default=None, max_length=255)
     attachment_text: str | None = Field(default=None, min_length=1, max_length=20000)
     attachment_truncated: bool = False
+
+
+class GeneralChatSessionInput(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    course_id: int | None = None
 
 
 class StudyInput(BaseModel):

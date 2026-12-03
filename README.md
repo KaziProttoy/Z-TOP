@@ -10,7 +10,7 @@ The application has a **Next.js frontend** and a **FastAPI backend**. Student ac
 - **Student profile** — Manage personal and education details, plus a profile photo.
 - **Course workspace** — Create courses and keep each course's learning materials together.
 - **Document reader and uploads** — Upload PDF, DOCX, TXT, Markdown, and common raster-image files. The backend extracts text and keeps page information for course materials.
-- **Z-Chat** — Ask questions about a course. Relevant passages are retrieved from the uploaded materials and returned with file/page citations. A separate general-chat mode supports broader study questions and optional course context.
+- **Z-Chat** — Ask questions about a course. Relevant passages are retrieved from the uploaded materials and returned with file/page citations. General-chat conversations are saved to the signed-in account and support broader questions, image attachments, and optional course context.
 - **Study tools** — Generate flashcards, multiple-choice practice questions, and key takeaways from selected course documents. Extractive fallbacks are used when the language-model service is unavailable.
 - **Syllabus and deadline extraction** — Upload a syllabus to identify explicit academic deadlines and add them to the planner.
 - **Study planner** — Create a study schedule based on a course, exam date, available study hours, existing workload, and available quiz-score history.
@@ -147,6 +147,7 @@ The backend loads `backend/.env` when its AI module starts. Keep real keys and s
 
 - **Groq** is the text-generation provider. Set `GROQ_API_KEY` to enable generated chat answers and AI-generated study content.
 - **Z-Chat image attachments** are analyzed with Groq's vision model (`GROQ_VISION_MODEL`); this does not require Tesseract.
+- **General Z-Chat history** is saved per account, including message text and extracted/vision-analyzed attachment text. Original attachment files are not retained.
 - **Gemini** is used to create document/query embeddings. Set `GEMINI_API_KEY` to enable semantic indexing and retrieval in Qdrant.
 - If Gemini embeddings are not configured or vector retrieval is unavailable, course chat can fall back to lexical matching against extracted document text.
 - If Groq is not configured, course chat can still return matching excerpts, and study tools can use extractive fallbacks. General AI chat requires Groq.
@@ -180,6 +181,9 @@ All routes below are under the `/api` prefix. Except for the health check and re
 | GET | `/courses/{course_id}/chats` | List course chat sessions |
 | GET | `/chat-sessions/{session_id}/messages` | Read a chat session's messages |
 | POST | `/general-chats` | General Z-Chat, with optional course context |
+| POST | `/general-chats/sessions` | Create a saved general Z-Chat conversation |
+| GET | `/general-chats` | List saved general Z-Chat conversations |
+| GET | `/general-chats/{session_id}` | Read a saved general Z-Chat conversation |
 | POST | `/courses/{course_id}/flashcards` | Generate flashcards from selected course documents |
 | POST | `/courses/{course_id}/quizzes` | Generate practice multiple-choice questions |
 | POST | `/quizzes/{quiz_id}/submit` | Submit answers and calculate a quiz score |

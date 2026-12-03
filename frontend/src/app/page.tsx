@@ -73,6 +73,13 @@ const displayAssistantText = (text: string) =>
 const DOCUMENT_FILE_ACCEPT =
   ".pdf,.doc,.docx,.pptx,.ppt,.xlsx,.xls,.csv,.odt,.odp,.ods,.html,.htm,.rtf,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,.bmp,.adoc,.bat,.c,.cc,.cfg,.conf,.cpp,.cs,.css,.go,.h,.ini,.java,.js,.jsx,.log,.php,.properties,.py,.rb,.rs,.sass,.scss,.sh,.sql,.tex,.toml,.ts,.tsx,.xml,.yaml,.yml,.ps1,.rst,.less,.json,.ipynb";
 
+type ChatSessionSummary = {
+  id: number;
+  title: string;
+  courseId: number | null;
+  updatedAt: string;
+};
+
 export default function Home() {
   const [token, setToken] = useState("");
   const [user, setUser] = useState<User | null>(null);
@@ -129,6 +136,9 @@ export default function Home() {
   const [chatAttachment, setChatAttachment] = useState<File | null>(null);
   const chatAttachmentInputRef = useRef<HTMLInputElement>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [chatSessionId, setChatSessionId] = useState<number | null>(null);
+  const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([]);
+  const [chatHistoryLoading, setChatHistoryLoading] = useState(false);
   const [chatCourseId, setChatCourseId] = useState<number | "">("");
   const [chatDocumentSelection, setChatDocumentSelection] = useState<{
     courseId: number;
@@ -191,6 +201,23 @@ export default function Home() {
       })
       .finally(() => setReady(true));
   }, []);
+
+  useEffect(() => {
+    if (!token) return;
+
+    let cancelled = false;
+    api<ChatSessionSummary[]>("/api/general-chats", token)
+      .then((sessions) => {
+        if (!cancelled) setChatSessions(sessions);
+      })
+      .catch((reason) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load saved chats.");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
 
   useEffect(() => {
     if (!readerMaterial) return;
@@ -473,8 +500,31 @@ export default function Home() {
 
   function startNewChat() {
     setMessages([]);
+    setChatSessionId(null);
     setQuestion("");
     setChatAttachment(null);
+  }
+
+  async function loadChatSession(sessionId: number) {
+    setChatHistoryLoading(true);
+    setError("");
+    try {
+      const saved = await api<{
+        id: number;
+        courseId: number | null;
+        messages: Message[];
+      }>(`/api/general-chats/${sessionId}`, token);
+      setMessages(saved.messages);
+      setChatSessionId(saved.id);
+      setChatCourseId(saved.courseId ?? "");
+      setChatDocumentSelection(null);
+      setQuestion("");
+      setChatAttachment(null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not load this saved chat.");
+    } finally {
+      setChatHistoryLoading(false);
+    }
   }
 
   async function ask(event: FormEvent<HTMLFormElement>) {
@@ -511,7 +561,24 @@ export default function Home() {
           ),
         );
       }
+      let activeSessionId = chatSessionId;
+      if (activeSessionId === null) {
+        const session = await api<ChatSessionSummary>("/api/general-chats/sessions", token, {
+          method: "POST",
+          body: JSON.stringify({
+            title: text.slice(0, 160),
+            course_id: chatCourseId || null,
+          }),
+        });
+        activeSessionId = session.id;
+        setChatSessionId(session.id);
+        setChatSessions((sessions) => [session, ...sessions.filter((item) => item.id !== session.id)]);
+      }
       const result = await api<{
+        sessionId: number;
+        title: string;
+        courseId: number | null;
+        updatedAt: string;
         answer: string;
         citations: Citation[];
       }>("/api/general-chats", token, {
@@ -519,8 +586,8 @@ export default function Home() {
         body: JSON.stringify({
           question: text,
           course_id: chatCourseId || null,
+          session_id: activeSessionId,
           document_ids: chatCourse?.documents.length ? effectiveChatDocumentIds : null,
-          history: messages.slice(-12).map((message) => ({ role: message.role, content: message.text })),
           ...(attachment
             ? {
                 attachment_name: attachment.fileName,
@@ -530,6 +597,16 @@ export default function Home() {
             : {}),
         }),
       });
+      setChatSessionId(result.sessionId);
+      setChatSessions((sessions) => [
+        {
+            id: result.sessionId,
+            title: result.title,
+            courseId: result.courseId,
+            updatedAt: result.updatedAt,
+        },
+        ...sessions.filter((session) => session.id !== result.sessionId),
+      ]);
       setMessages((items) => [
         ...items,
         { role: "assistant", text: result.answer, citations: result.citations },
@@ -735,6 +812,8 @@ export default function Home() {
     setStudentProfile(null);
     setProfilePhotoUrl(null);
     setMessages([]);
+    setChatSessionId(null);
+    setChatSessions([]);
     setView("Overview");
   }
 
@@ -2004,8 +2083,27 @@ export default function Home() {
                   </section>
                 )}
                 <div className="chat-history-tools">
-                  <span className="chat-unsaved-note">Messages are only kept while this page is open.</span>
-                  <button className="button button-outline" disabled={chatSending} onClick={startNewChat}>
+                  <span className="chat-saved-note">Chats are saved to your account.</span>
+                  <select
+                    className="chat-history-select"
+                    aria-label="Open a saved chat"
+                    value={chatSessionId ?? ""}
+                    disabled={chatHistoryLoading || chatSending}
+                    onChange={(event) => {
+                      const sessionId = Number(event.currentTarget.value);
+                      if (sessionId) void loadChatSession(sessionId);
+                    }}
+                  >
+                    <option value="">
+                      {chatHistoryLoading ? "Loading saved chats…" : chatSessions.length ? "Saved chats" : "No saved chats"}
+                    </option>
+                    {chatSessions.map((session) => (
+                      <option key={session.id} value={session.id}>
+                        {session.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="button button-outline" disabled={chatSending || chatHistoryLoading} onClick={startNewChat}>
                     <Plus size={14} /> New chat
                   </button>
                 </div>
