@@ -1095,6 +1095,19 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .app-shell.dark-mode .focus-illustration { background: #142b50; }
 .app-shell.dark-mode .focus-panel > select, .app-shell.dark-mode .course-select { border-color: #263657; background: #080e20; color: #edf2ff; }
 .app-shell.dark-mode .course-select select { color: #edf2ff; }
+.app-shell.dark-mode .chat-head { color: #c2cceb; }
+.app-shell.dark-mode .grounded-tag { color: #93c5fd; }
+.app-shell.dark-mode .chat-unsaved-note { color: #a4afd0; }
+.app-shell.dark-mode .chat-empty > p { color: #b9c5e1; }
+.app-shell.dark-mode .message-body > p { color: #e2e8f8; }
+.app-shell.dark-mode .chat-thinking .message-body > p { color: #a4afd0; }
+.app-shell.dark-mode .citation { border-color: #60a5fa; background: #172541; }
+.app-shell.dark-mode .citation > div, .app-shell.dark-mode .citation > div strong,
+.app-shell.dark-mode .citation > p { color: #c2cceb; }
+.app-shell.dark-mode .citation-web > div, .app-shell.dark-mode .citation-web > div strong { color: #bfdbfe; }
+.app-shell.dark-mode .citation-web > a { color: #93c5fd; }
+.app-shell.dark-mode .chat-compose input { color: #edf2ff; }
+.app-shell.dark-mode .chat-compose input::placeholder { color: #8d9cbb; }
 
 .app-shell { font-family: var(--font-body); }
 .app-shell.light-mode .main-area {

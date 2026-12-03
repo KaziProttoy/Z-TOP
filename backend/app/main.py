@@ -636,8 +636,22 @@ async def extract_chat_attachment(file: UploadFile = File(...), user: User = Dep
     suffix = Path(file_name).suffix.lower()
     if suffix not in SUPPORTED_DOCUMENT_EXTENSIONS:
         raise HTTPException(status_code=415, detail="This file type is not supported for text extraction")
-    pages = _extract(file_name, data)
-    content = "\n".join(text for _, text in pages).strip()
+    if suffix in IMAGE_EXTENSIONS:
+        if not ai.groq_ready():
+            raise HTTPException(status_code=503, detail="Image attachments require GROQ_API_KEY for image understanding.")
+        try:
+            content = ai.describe_image(data)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except Exception as error:
+            logger.exception("Groq image analysis failed for user %s", user.id)
+            raise HTTPException(
+                status_code=502,
+                detail="Z-Chat couldn't analyze this image just now. Please try again.",
+            ) from error
+    else:
+        pages = _extract(file_name, data)
+        content = "\n".join(text for _, text in pages).strip()
     if not content:
         raise HTTPException(status_code=422, detail="No readable text found in this attachment")
     return {
