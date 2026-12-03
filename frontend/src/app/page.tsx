@@ -852,7 +852,7 @@ export default function Home() {
   if (!ready)
     return (
       <main className={`boot-screen ${darkMode ? "dark-mode" : ""}`}>
-        <Image className="brand-logo brand-logo-loading" src={brandLogo} alt="Z-TOP" width={645} height={575} priority />
+        <Image className="brand-logo brand-logo-loading" src={brandLogo} alt="Z-TOP" width={645} height={575} priority unoptimized />
         <LoaderCircle className="spin" size={18} />
       </main>
     );
@@ -862,7 +862,7 @@ export default function Home() {
       <main className={`auth-page ${darkMode ? "dark-mode" : ""}`}>
         <header className="auth-nav">
           <a className="auth-logo" href="#home" aria-label="Z-Top home">
-            <Image className="brand-logo brand-logo-auth" src={brandLogo} alt="Z-TOP" width={645} height={575} priority />
+            <Image className="brand-logo brand-logo-auth" src={brandLogo} alt="Z-TOP" width={645} height={575} priority unoptimized />
           </a>
           <div className="auth-nav-actions">
             <button
@@ -1023,7 +1023,7 @@ export default function Home() {
     <div className={`app-shell ${view !== "Overview" ? "feature-mode" : ""} ${darkMode ? "dark-mode" : ""}`}>
       <aside className="sidebar">
         <a className="wordmark" href="#home">
-          <Image className="brand-logo brand-logo-sidebar" src={brandLogo} alt="Z-TOP" width={645} height={575} priority />
+          <Image className="brand-logo brand-logo-sidebar" src={brandLogo} alt="Z-TOP" width={645} height={575} priority unoptimized />
         </a>
         <div className="workspace-label">YOUR WORKSPACE</div>
         <nav className="main-nav" aria-label="Main navigation">
@@ -2053,7 +2053,7 @@ export default function Home() {
                           style={message.role === "user" && profilePhotoUrl ? { backgroundImage: `url("${profilePhotoUrl}")` } : undefined}
                         >
                           {message.role === "assistant" ? (
-                            <Image src="/z-chat-logo.png" alt="Z-Chat assistant" width={30} height={30} />
+                            <Image src="/z-chat-logo.png" alt="Z-Chat assistant" width={30} height={30} unoptimized />
                           ) : (
                             !profilePhotoUrl && user.name.slice(0, 1).toUpperCase()
                           )}
@@ -2089,7 +2089,7 @@ export default function Home() {
                   {chatSending && (
                     <div className="message message-assistant chat-thinking" role="status" aria-live="polite">
                       <div className="message-avatar">
-                        <Image src="/z-chat-logo.png" alt="Z-Chat assistant" width={30} height={30} />
+                        <Image src="/z-chat-logo.png" alt="Z-Chat assistant" width={30} height={30} unoptimized />
                       </div>
                       <div className="message-body">
                         <p><LoaderCircle className="spin" size={14} /> {chatCourse ? "Checking your notes and searching the web…" : "Thinking…"}</p>

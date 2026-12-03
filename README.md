@@ -129,6 +129,7 @@ The backend loads `backend/.env` when its AI module starts. Keep real keys and s
 | `FRONTEND_ORIGIN` | Frontend origin allowed by backend CORS. Defaults to `http://localhost:3000` for local development; set it to the deployed frontend origin in production. |
 | `GROQ_API_KEY` | Enables AI text generation for Z-Chat, flashcards, quizzes, takeaways, and AI-assisted syllabus deadline extraction. |
 | `GROQ_MODEL` | Optional Groq model name. Defaults to `openai/gpt-oss-120b`. |
+| `GROQ_VISION_MODEL` | Optional Groq vision model for images attached to Z-Chat. Defaults to `qwen/qwen3.8-27b`. |
 | `GROQ_NATIVE_JSON` | Set to `true` to request Groq's JSON response mode for structured generation. |
 | `GEMINI_API_KEY` | Enables Gemini text embeddings used to index and search course documents semantically. |
 | `GEMINI_EMBED_MODEL` | Embedding model name. Defaults to `gemini-embedding-001`. |
@@ -145,6 +146,7 @@ The backend loads `backend/.env` when its AI module starts. Keep real keys and s
 ### AI and storage behavior
 
 - **Groq** is the text-generation provider. Set `GROQ_API_KEY` to enable generated chat answers and AI-generated study content.
+- **Z-Chat image attachments** are analyzed with Groq's vision model (`GROQ_VISION_MODEL`); this does not require Tesseract.
 - **Gemini** is used to create document/query embeddings. Set `GEMINI_API_KEY` to enable semantic indexing and retrieval in Qdrant.
 - If Gemini embeddings are not configured or vector retrieval is unavailable, course chat can fall back to lexical matching against extracted document text.
 - If Groq is not configured, course chat can still return matching excerpts, and study tools can use extractive fallbacks. General AI chat requires Groq.
@@ -232,7 +234,7 @@ uvicorn app.main:app --reload --port 8000
 - Keep Supabase service-role credentials on the backend only.
 
 ## Limitations
-- Image and scanned-PDF OCR requires the Tesseract OCR executable to be installed on the machine running the backend.
+- OCR for image course materials and scanned PDFs requires the Tesseract OCR executable on the backend. Z-Chat image attachments use the configured Groq vision model instead.
 - Semantic document search requires both Gemini embeddings and a working Qdrant store. Without embeddings, course chat uses keyword-based matching.
 - The repository contains quiz-generation and quiz-submission endpoints, as well as quiz database models. The current quiz-generation handler returns generated questions but does not create a quiz database record, so the submission endpoint's persisted-quiz flow needs to be completed before quiz scores can be reliably saved and shown in analytics.
 - The backend's environment template does not currently include every optional integration variable. Configure the required values in your hosting provider's backend environment settings; do not commit secrets to the repository.
