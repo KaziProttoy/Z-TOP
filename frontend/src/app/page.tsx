@@ -1037,10 +1037,13 @@ export default function Home() {
             >
               <Bell size={18} />
             </button>
-            <span className="today-label">
+            <div className="today-label">
               <Clock3 size={15} />
-              {today}{liveTime && ` · ${liveTime}`}
-            </span>
+              <span className="today-date-time">
+                <span>{today}</span>
+                {liveTime && <time className="today-live-time">{liveTime}</time>}
+              </span>
+            </div>
             <div className="profile-menu-anchor" ref={profilePanelRef}>
               <button
                 className="profile-trigger"

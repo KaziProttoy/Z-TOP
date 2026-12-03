@@ -119,6 +119,8 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .breadcrumb strong { color: #34433b; font-weight: 650; }
 .topbar-right { display: flex; align-items: center; gap: 17px; }
 .today-label { display: flex; align-items: center; gap: 7px; color: #737f77; font-size: 11px; }
+.today-date-time { display: flex; flex-direction: column; gap: 1px; line-height: 1.15; }
+.today-live-time { font-size: 10px; font-variant-numeric: tabular-nums; font-weight: 500; }
 .top-avatar { width: 28px; height: 28px; border: 0; }
 .profile-menu-anchor { position: relative; flex: 0 0 auto; }
 .profile-trigger { padding: 0; cursor: pointer; }
