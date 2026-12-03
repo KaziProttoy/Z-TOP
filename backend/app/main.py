@@ -23,24 +23,18 @@ ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env", override=False)
 
 from .services import ai, storage
-from .services.documents import _chunks, _extract
+from .services.documents import (
+    DOCUMENT_CONTENT_TYPES,
+    IMAGE_EXTENSIONS,
+    SUPPORTED_DOCUMENT_EXTENSIONS,
+    _chunks,
+    _extract,
+)
 from .services.planner import extract_deadlines, split_topics
 
 UPLOAD_DIR = ROOT / "uploads"
 PROFILE_PHOTO_DIR = ROOT / "profile_photos"
-ORIGINAL_CONTENT_TYPES = {
-    ".pdf": "application/pdf",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".txt": "text/plain",
-    ".md": "text/markdown",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".bmp": "image/bmp",
-}
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+ORIGINAL_CONTENT_TYPES = DOCUMENT_CONTENT_TYPES
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{ROOT / 'z_top.db'}")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL.removeprefix("postgres://")
@@ -428,8 +422,8 @@ async def upload_document(course_id: int, file: UploadFile = File(...), user: Us
         raise HTTPException(status_code=413, detail="File must be 20 MB or smaller")
     file_name = Path(file.filename or "upload.txt").name
     suffix = Path(file_name).suffix.lower()
-    if suffix not in ORIGINAL_CONTENT_TYPES:
-        raise HTTPException(status_code=415, detail="Upload a PDF, DOCX, TXT, Markdown, or raster image file")
+    if suffix not in SUPPORTED_DOCUMENT_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="This file type is not supported for text extraction")
     pages = _extract(file_name, data)
     content = "\n".join(text for _, text in pages).strip()
     if not content and suffix not in IMAGE_EXTENSIONS:
