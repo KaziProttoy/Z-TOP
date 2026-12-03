@@ -384,8 +384,9 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .chat-history-tools { display: flex; min-height: 56px; align-items: center; justify-content: flex-end; gap: 9px; border-bottom: 1px solid #eceee8; padding: 7px 16px; background: #fbfbf7; }
 .chat-history-tools label { display: flex; min-width: 180px; align-items: center; gap: 8px; color: #879189; font-size: 8px; font-weight: 750; letter-spacing: .8px; }
 .chat-history-tools select { min-width: 0; flex: 1; border: 0; background: transparent; color: #516057; font-size: 10px; letter-spacing: 0; }
+.chat-history-tools .chat-history-select { max-width: min(320px, 40vw); min-height: 32px; flex: 0 1 270px; border: 1px solid #dfe4dc; border-radius: 5px; padding: 0 9px; background: #fffefa; color: #516057; font-size: 11px; }
 .chat-history-tools .button { min-height: 32px; padding: 0 9px; font-size: 9px; }
-.chat-unsaved-note { margin-right: auto; color: #849087; font-size: 9px; }
+.chat-saved-note { margin-right: auto; color: #849087; font-size: 9px; }
 .chat-status { width: 7px; height: 7px; border-radius: 50%; background: #64a078; box-shadow: 0 0 0 3px #e8f2e9; }
 .grounded-tag { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: #62816c; font-size: 8px; font-weight: 750; letter-spacing: .7px; }
 .chat-transcript { display: flex; flex: 1; flex-direction: column; gap: 20px; overflow: auto; padding: 24px clamp(15px, 5vw, 65px); }
@@ -398,6 +399,9 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .chat-upload-hint { margin-top: 16px; color: #a47c4f; font-size: 10px; }
 .message { display: flex; max-width: 760px; gap: 10px; animation: arrive .2s ease both; }
 .message-user { align-self: flex-end; flex-direction: row-reverse; }
+.message-user .message-body { display: flex; max-width: min(100%, 620px); flex-direction: column; align-items: flex-end; gap: 7px; }
+.message-user .message-body > p { max-width: 100%; margin: 0; border: 1px solid #c9d9f2; border-radius: 12px; padding: 9px 13px; background: #e9f2ff; color: #173a78; text-align: left; overflow-wrap: anywhere; }
+.message-user .chat-message-attachment { max-width: min(320px, 100%); align-self: flex-end; margin: 0; }
 .message-avatar { display: grid; width: 26px; height: 26px; flex: 0 0 auto; place-items: center; overflow: hidden; border-radius: 50%; background: #e7efe5; color: #477557; font-size: 10px; }
 .message-avatar img { width: 100%; height: 100%; object-fit: contain; }
 .message-avatar-user-photo { background-position: center; background-size: cover; background-repeat: no-repeat; }
@@ -433,7 +437,7 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .chat-history-tools label { font-size: 9px; }
 .chat-history-tools select { font-size: 12px; }
 .chat-history-tools .button { font-size: 10px; }
-.chat-unsaved-note { font-size: 11px; }
+.chat-saved-note { font-size: 11px; }
 .chat-empty h2 { font-size: 28px; }
 .chat-empty > p { font-size: 13px; }
 .prompt-chips button { font-size: 11px; padding: 10px 12px; }
@@ -979,6 +983,7 @@ html, body, .main-area { background: var(--paper); color: var(--ink); }
 .app-shell.dark-mode .course-empty { border-color: #3a486c; background: #11162a; }
 .app-shell.dark-mode .task-row, .app-shell.dark-mode .document-row, .app-shell.dark-mode .study-sources, .app-shell.dark-mode .mode-tabs, .app-shell.dark-mode .chat-head, .app-shell.dark-mode .chat-history-tools { border-color: #2b3553; }
 .app-shell.dark-mode .chat-history-tools { background: #11162a; }
+.app-shell.dark-mode .chat-history-tools .chat-history-select { border-color: #3a486c; background: #0f1426; color: #c2cceb; }
 .app-shell.dark-mode .chat-compose { border-color: #3a486c; }
 .app-shell.dark-mode .chat-compose button { background: #4d78d4; }
 .app-shell.dark-mode .chat-compose .chat-attach-button { background: transparent; color: #a4afd0; }
@@ -1097,9 +1102,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .app-shell.dark-mode .course-select select { color: #edf2ff; }
 .app-shell.dark-mode .chat-head { color: #c2cceb; }
 .app-shell.dark-mode .grounded-tag { color: #93c5fd; }
-.app-shell.dark-mode .chat-unsaved-note { color: #a4afd0; }
+.app-shell.dark-mode .chat-saved-note { color: #a4afd0; }
 .app-shell.dark-mode .chat-empty > p { color: #b9c5e1; }
 .app-shell.dark-mode .message-body > p { color: #e2e8f8; }
+.app-shell.dark-mode .message-user .message-body > p { border-color: #35527c; background: #15325d; color: #edf2ff; }
 .app-shell.dark-mode .chat-thinking .message-body > p { color: #a4afd0; }
 .app-shell.dark-mode .citation { border-color: #60a5fa; background: #172541; }
 .app-shell.dark-mode .citation > div, .app-shell.dark-mode .citation > div strong,

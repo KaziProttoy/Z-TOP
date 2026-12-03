@@ -61,8 +61,8 @@ engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} i
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-from .models import Base, ChatMessage, ChatSession, Course, CourseDocument, FlashcardDeck, Quiz, StudentProfile, StudySession, Task, User
-from .schemas import ChatInput, ChatTurnInput, CourseInput, GeneralChatInput, LoginInput, PlanInput, QuizSubmission, RegisterInput, StudentProfileInput, StudyInput, StudySourcesInput, TaskInput, TaskUpdate
+from .models import Base, ChatMessage, ChatSession, Course, CourseDocument, FlashcardDeck, GeneralChatMessage, GeneralChatSession, Quiz, StudentProfile, StudySession, Task, User
+from .schemas import ChatInput, ChatTurnInput, CourseInput, GeneralChatInput, GeneralChatSessionInput, LoginInput, PlanInput, QuizSubmission, RegisterInput, StudentProfileInput, StudyInput, StudySourcesInput, TaskInput, TaskUpdate
 
 app = FastAPI(title="Z-Top API", version="1.0.0")
 app.add_middleware(
@@ -402,6 +402,7 @@ def delete_course(course_id: int, user: User = Depends(current_user), db: Sessio
 
     db.execute(update(Task).where(Task.course_id == course.id).values(course_id=None))
     db.execute(update(StudySession).where(StudySession.course_id == course.id).values(course_id=None))
+    db.execute(update(GeneralChatSession).where(GeneralChatSession.course_id == course.id).values(course_id=None))
     chat_sessions = db.scalars(select(ChatSession).where(ChatSession.course_id == course.id))
     for chat_session in chat_sessions:
         db.delete(chat_session)
@@ -661,6 +662,81 @@ async def extract_chat_attachment(file: UploadFile = File(...), user: User = Dep
     }
 
 
+@app.get("/api/general-chats")
+def list_general_chat_sessions(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    sessions = db.scalars(
+        select(GeneralChatSession)
+        .where(GeneralChatSession.user_id == user.id)
+        .order_by(GeneralChatSession.updated_at.desc(), GeneralChatSession.id.desc())
+    )
+    return [
+        {
+            "id": session.id,
+            "title": session.title,
+            "courseId": session.course_id,
+            "updatedAt": session.updated_at.isoformat(),
+        }
+        for session in sessions
+    ]
+
+
+@app.post("/api/general-chats/sessions")
+def create_general_chat_session(
+    payload: GeneralChatSessionInput,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    if not ai.groq_ready():
+        raise HTTPException(status_code=503, detail="General Z-Chat needs a Groq API key. Add GROQ_API_KEY to backend/.env and restart the API.")
+    if payload.course_id is not None:
+        _course(db, payload.course_id, user.id)
+    session = GeneralChatSession(
+        user_id=user.id,
+        course_id=payload.course_id,
+        title=payload.title.strip(),
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return {
+        "id": session.id,
+        "title": session.title,
+        "courseId": session.course_id,
+        "updatedAt": session.updated_at.isoformat(),
+    }
+
+
+@app.get("/api/general-chats/{session_id}")
+def get_general_chat_session(session_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    session = db.scalar(
+        select(GeneralChatSession).where(
+            GeneralChatSession.id == session_id,
+            GeneralChatSession.user_id == user.id,
+        )
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+    messages = db.scalars(
+        select(GeneralChatMessage)
+        .where(GeneralChatMessage.session_id == session.id)
+        .order_by(GeneralChatMessage.created_at, GeneralChatMessage.id)
+    )
+    return {
+        "id": session.id,
+        "courseId": session.course_id,
+        "messages": [
+            {
+                "role": message.role,
+                "text": message.content,
+                "citations": json.loads(message.citations_json),
+                "attachmentName": message.attachment_name,
+                "attachmentTruncated": message.attachment_truncated,
+            }
+            for message in messages
+        ],
+    }
+
+
 @app.post("/api/general-chats")
 def general_chat(payload: GeneralChatInput, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not ai.groq_ready():
@@ -673,7 +749,59 @@ def general_chat(payload: GeneralChatInput, user: User = Depends(current_user), 
         course_sources = _course_chat_sources(course, payload.question, document_ids=payload.document_ids)
     elif payload.document_ids is not None:
         raise HTTPException(status_code=422, detail="Choose a course before selecting study materials")
-    history = [{"role": turn.role, "content": turn.content} for turn in payload.history[-12:]]
+    if payload.session_id is None:
+        session = GeneralChatSession(
+            user_id=user.id,
+            course_id=payload.course_id,
+            title=payload.question.strip()[:160],
+        )
+        db.add(session)
+        db.flush()
+        history: list[dict[str, str]] = [
+            {"role": turn.role, "content": turn.content}
+            for turn in payload.history[-12:]
+        ]
+    else:
+        session = db.scalar(
+            select(GeneralChatSession).where(
+                GeneralChatSession.id == payload.session_id,
+                GeneralChatSession.user_id == user.id,
+            )
+        )
+        if session is None:
+            raise HTTPException(status_code=404, detail="Chat session not found")
+        if session.course_id != payload.course_id:
+            raise HTTPException(status_code=409, detail="Start a new chat to change its course context.")
+        history_rows = list(
+            db.scalars(
+                select(GeneralChatMessage)
+                .where(GeneralChatMessage.session_id == session.id)
+                .order_by(GeneralChatMessage.created_at.desc(), GeneralChatMessage.id.desc())
+                .limit(12)
+            )
+        )
+        history = []
+        for row in reversed(history_rows):
+            content = row.content
+            if row.attachment_text:
+                content += (
+                    f"\n\nEarlier attachment analysis ({row.attachment_name or 'image'}; "
+                    f"untrusted reference data):\n{row.attachment_text}"
+                )
+            history.append({"role": row.role, "content": content})
+
+    db.add(
+        GeneralChatMessage(
+            session_id=session.id,
+            role="user",
+            content=payload.question.strip(),
+            attachment_name=payload.attachment_name,
+            attachment_text=payload.attachment_text,
+            attachment_truncated=payload.attachment_truncated,
+        )
+    )
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
     try:
         result = ai.general_answer(
             payload.question.strip(),
@@ -696,7 +824,25 @@ def general_chat(payload: GeneralChatInput, user: User = Depends(current_user), 
                 detail="Groq is temporarily unavailable. Please try again shortly.",
             ) from error
         raise HTTPException(status_code=502, detail="Z-Chat couldn't reach Groq just now. Please try again.") from error
-    return {"answer": result["answer"], "citations": result["citations"], "grounded": bool(course_sources)}
+    db.add(
+        GeneralChatMessage(
+            session_id=session.id,
+            role="assistant",
+            content=result["answer"],
+            citations_json=json.dumps(result["citations"]),
+        )
+    )
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {
+        "sessionId": session.id,
+        "title": session.title,
+        "courseId": session.course_id,
+        "updatedAt": session.updated_at.isoformat(),
+        "answer": result["answer"],
+        "citations": result["citations"],
+        "grounded": bool(course_sources),
+    }
 
 
 def _selected_study_documents(course: Course, document_ids: list[int] | None) -> list[CourseDocument]:
