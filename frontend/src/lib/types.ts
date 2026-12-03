@@ -76,6 +76,8 @@ export type Message = {
   role: "user" | "assistant";
   text: string;
   citations?: Citation[];
+  attachmentName?: string;
+  attachmentTruncated?: boolean;
 };
 export type Asset = {
   id?: number;

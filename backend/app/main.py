@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy import create_engine, func, inspect, select, update
 from sqlalchemy.orm import Session, sessionmaker
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env", override=False)
@@ -34,6 +34,8 @@ from .services.planner import extract_deadlines, split_topics
 
 UPLOAD_DIR = ROOT / "uploads"
 PROFILE_PHOTO_DIR = ROOT / "profile_photos"
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_CHAT_ATTACHMENT_CHARS = 20000
 ORIGINAL_CONTENT_TYPES = DOCUMENT_CONTENT_TYPES
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{ROOT / 'z_top.db'}")
 if DATABASE_URL.startswith("postgres://"):
@@ -371,6 +373,48 @@ def create_course(payload: CourseInput, user: User = Depends(current_user), db: 
     return _course_json(course)
 
 
+@app.delete("/api/courses/{course_id}")
+def delete_course(course_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    course = _course(db, course_id, user.id)
+    documents = list(course.documents)
+    for document in documents:
+        try:
+            ai.delete_document_chunks(user.id, course.id, document.id)
+        except Exception as error:
+            logger.exception("Could not delete indexed chunks for course %s document %s", course.id, document.id)
+            raise HTTPException(
+                status_code=503,
+                detail="Could not remove this course from study search. Please try again.",
+            ) from error
+    for document in documents:
+        suffix = Path(document.file_name).suffix.lower()
+        try:
+            if storage.configured():
+                storage.remove(_storage_path("documents", document.id, suffix))
+            else:
+                (UPLOAD_DIR / f"{document.id}{suffix}").unlink(missing_ok=True)
+        except Exception as error:
+            logger.exception("Could not remove original file for course %s document %s", course.id, document.id)
+            raise HTTPException(
+                status_code=502,
+                detail="Could not remove all original course files. Please try again.",
+            ) from error
+
+    db.execute(update(Task).where(Task.course_id == course.id).values(course_id=None))
+    db.execute(update(StudySession).where(StudySession.course_id == course.id).values(course_id=None))
+    chat_sessions = db.scalars(select(ChatSession).where(ChatSession.course_id == course.id))
+    for chat_session in chat_sessions:
+        db.delete(chat_session)
+    db.delete(course)
+    try:
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        logger.exception("Could not delete course %s", course.id)
+        raise HTTPException(status_code=500, detail="Could not delete this course") from error
+    return {"deleted": True}
+
+
 @app.get("/api/tasks")
 def list_tasks(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return [_task_json(task) for task in db.scalars(select(Task).where(Task.owner_id == user.id).order_by(Task.due_date))]
@@ -417,8 +461,8 @@ def delete_task(task_id: int, user: User = Depends(current_user), db: Session = 
 @app.post("/api/courses/{course_id}/documents", status_code=201)
 async def upload_document(course_id: int, file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     course = _course(db, course_id, user.id)
-    data = await file.read(20 * 1024 * 1024 + 1)
-    if len(data) > 20 * 1024 * 1024:
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File must be 20 MB or smaller")
     file_name = Path(file.filename or "upload.txt").name
     suffix = Path(file_name).suffix.lower()
@@ -583,10 +627,32 @@ def list_chat_messages(session_id: int, user: User = Depends(current_user), db: 
     return [{"role": message.role, "content": message.content, "citations": json.loads(message.citations_json)} for message in messages]
 
 
+@app.post("/api/chat-attachments")
+async def extract_chat_attachment(file: UploadFile = File(...), user: User = Depends(current_user)):
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File must be 20 MB or smaller")
+    file_name = Path(file.filename or "attachment.txt").name
+    suffix = Path(file_name).suffix.lower()
+    if suffix not in SUPPORTED_DOCUMENT_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="This file type is not supported for text extraction")
+    pages = _extract(file_name, data)
+    content = "\n".join(text for _, text in pages).strip()
+    if not content:
+        raise HTTPException(status_code=422, detail="No readable text found in this attachment")
+    return {
+        "fileName": file_name,
+        "text": content[:MAX_CHAT_ATTACHMENT_CHARS],
+        "truncated": len(content) > MAX_CHAT_ATTACHMENT_CHARS,
+    }
+
+
 @app.post("/api/general-chats")
 def general_chat(payload: GeneralChatInput, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not ai.groq_ready():
         raise HTTPException(status_code=503, detail="General Z-Chat needs a Groq API key. Add GROQ_API_KEY to backend/.env and restart the API.")
+    if (payload.attachment_name is None) != (payload.attachment_text is None):
+        raise HTTPException(status_code=422, detail="Attachment name and text must be provided together")
     course_sources: list[dict[str, Any]] = []
     if payload.course_id is not None:
         course = _course(db, payload.course_id, user.id)
@@ -595,7 +661,14 @@ def general_chat(payload: GeneralChatInput, user: User = Depends(current_user), 
         raise HTTPException(status_code=422, detail="Choose a course before selecting study materials")
     history = [{"role": turn.role, "content": turn.content} for turn in payload.history[-12:]]
     try:
-        result = ai.general_answer(payload.question.strip(), history, course_sources)
+        result = ai.general_answer(
+            payload.question.strip(),
+            history,
+            course_sources,
+            attachment_name=payload.attachment_name,
+            attachment_text=payload.attachment_text,
+            attachment_truncated=payload.attachment_truncated,
+        )
     except Exception as error:
         logger.exception("Groq general chat failed for user %s", user.id)
         if getattr(error, "code", None) == 429:

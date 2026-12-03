@@ -304,9 +304,14 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .section-block { margin-top: 32px; }
 .section-block > .panel-heading { margin-bottom: 12px; }
 .course-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
-.course-card { overflow: hidden; border: 1px solid #e5e7e0; border-radius: 7px; padding: 0; background: var(--white); text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
+.course-card-item { position: relative; min-width: 0; }
+.course-card { display: block; width: 100%; height: 100%; overflow: hidden; border: 1px solid #e5e7e0; border-radius: 7px; padding: 0; background: var(--white); text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
 .course-card:hover { transform: translateY(-2px); box-shadow: 0 8px 18px #28382d0d; }
-.course-card-banner { display: flex; height: 76px; align-items: flex-start; justify-content: space-between; padding: 13px 14px; color: #467356; }
+.course-card-banner { display: flex; height: 76px; align-items: flex-start; justify-content: space-between; padding: 13px 54px 13px 14px; color: #467356; }
+.course-card-banner-identity { display: flex; align-items: center; gap: 9px; }
+.course-card-delete { position: absolute; top: 10px; right: 10px; z-index: 1; display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid #ffffffb8; border-radius: 6px; background: #fffefae8; color: #9c4c4c; box-shadow: 0 2px 6px #19241f1a; cursor: pointer; transition: background .18s ease, color .18s ease; }
+.course-card-delete:hover { background: #ffffff; color: #a32323; }
+.course-card-delete:disabled { cursor: wait; opacity: .6; }
 .banner-0 { background: #e5efe4; color: #528064; }
 .banner-1 { background: #f2e9db; color: #9e754a; }
 .banner-2 { background: #e6ecef; color: #557581; }
@@ -411,6 +416,17 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .chat-compose { display: flex; align-items: center; gap: 10px; margin: 0 17px 16px; border: 1px solid #dfe4dc; border-radius: 6px; padding: 5px 6px 5px 13px; }
 .chat-compose input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 11px; }
 .chat-compose button { display: grid; width: 34px; height: 34px; place-items: center; border: 0; border-radius: 5px; background: #2b7058; color: white; cursor: pointer; }
+.chat-compose .chat-attach-button { flex: 0 0 auto; background: transparent; color: #78877b; }
+.chat-compose .chat-attach-button:hover { background: #eef3ec; color: #2b7058; }
+.chat-attachment-preview, .chat-message-attachment { display: flex; min-width: 0; align-items: center; gap: 7px; border: 1px solid #dfe4dc; border-radius: 5px; background: #f7f8f4; color: #64736a; }
+.chat-attachment-preview { max-width: min(420px, calc(100% - 34px)); margin: 0 17px 9px auto; padding: 5px 7px 5px 10px; font-size: 11px; }
+.chat-attachment-preview > span, .chat-message-attachment > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-attachment-preview > span { flex: 1; }
+.chat-attachment-preview button { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+.chat-attachment-preview button:hover { background: #e8ece5; }
+.chat-message-attachment { max-width: 320px; margin: 0 0 9px auto; padding: 5px 8px; font-size: 10px; }
+.chat-message-attachment > span { flex: 1; }
+.chat-message-attachment small { flex: 0 0 auto; color: #a47c4f; font-size: 9px; }
 
 /* Z-Chat reading scale */
 .chat-head { font-size: 12px; }
@@ -965,6 +981,10 @@ html, body, .main-area { background: var(--paper); color: var(--ink); }
 .app-shell.dark-mode .chat-history-tools { background: #11162a; }
 .app-shell.dark-mode .chat-compose { border-color: #3a486c; }
 .app-shell.dark-mode .chat-compose button { background: #4d78d4; }
+.app-shell.dark-mode .chat-compose .chat-attach-button { background: transparent; color: #a4afd0; }
+.app-shell.dark-mode .chat-compose .chat-attach-button:hover { background: #1b2642; color: #d3e2ff; }
+.app-shell.dark-mode .chat-attachment-preview, .app-shell.dark-mode .chat-message-attachment { border-color: #3a486c; background: #1b2642; color: #c2cceb; }
+.app-shell.dark-mode .chat-attachment-preview button:hover { background: #2b3553; }
 .app-shell.dark-mode .mode-tabs button, .app-shell.dark-mode .flashcard { background: #151a2e; color: #c2cceb; }
 .app-shell.dark-mode .mode-tabs button.mode-active { border-color: #9a82ff; color: #c0b3ff; }
 .app-shell.dark-mode .prompt-chips button { border-color: #2b3553; background: #11162a; color: #a4afd0; }
@@ -1300,7 +1320,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .course-grid { gap: 15px; }
 .course-card { border-radius: 15px; box-shadow: 0 7px 20px #173a780b; }
 .course-card-banner { position: relative; height: 94px; overflow: hidden; align-items: flex-start; border-radius: 14px 14px 0 0; padding: 15px; }
-.course-card-banner > svg { width: 34px; height: 34px; }
+.course-card-banner-identity > svg { width: 34px; height: 34px; }
 .banner-0, .banner-2 { background: linear-gradient(135deg, #e8f2ff, #d9eaff); color: #1769d2; }
 .banner-1, .banner-3 { background: linear-gradient(135deg, #f4efff, #e9e0ff); color: #6848df; }
 .course-code { border-color: currentColor; border-radius: 8px; background: #ffffff90; }
@@ -1342,6 +1362,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .app-shell.dark-mode .courses-hero-art::before { background: linear-gradient(135deg, #1a3965b0, #244c7a60); }
 .app-shell.dark-mode .courses-hero-art::after { border-color: #477bbc; }
 .app-shell.dark-mode .course-card { border-color: #263f66; }
+.app-shell.dark-mode .course-card-delete { border-color: #3a486c; background: #111b35ed; color: #ffb4ad; }
+.app-shell.dark-mode .course-card-delete:hover { background: #1b2948; color: #ffd1cc; }
 .app-shell.dark-mode .banner-0, .app-shell.dark-mode .banner-2 { background: linear-gradient(135deg, #142b50, #17365e); color: #93c5fd; }
 .app-shell.dark-mode .banner-1, .app-shell.dark-mode .banner-3 { background: linear-gradient(135deg, #201d48, #282054); color: #c4b5fd; }
 .app-shell.dark-mode .course-code { background: #0d1b32b8; }
