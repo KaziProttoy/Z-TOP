@@ -28,8 +28,10 @@ The application has a **Next.js frontend** and a **FastAPI backend**. Student ac
 | AI text generation | Groq API through its OpenAI-compatible API |
 | Embeddings | Google Gemini embedding API |
 | Vector retrieval | Qdrant (local persistent storage by default; cloud URL supported) |
-| File extraction | pypdf, PyMuPDF, python-docx, Pillow, pytesseract |
+| File extraction | pypdf, PyMuPDF, python-docx, python-pptx, openpyxl, xlrd, striprtf, Pillow, pytesseract |
 | Optional object storage | Supabase Storage |
+
+Document uploads extract searchable text from common office documents, spreadsheets, web/rich-text files, code/config files, and images. Legacy `.doc` and `.ppt` files additionally require LibreOffice; scanned PDFs and images require Tesseract OCR.
 
 ## Project structure
 

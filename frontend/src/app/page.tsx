@@ -69,6 +69,8 @@ const formatDuration = (totalSeconds: number) => {
 };
 const displayAssistantText = (text: string) =>
   text.replace(/^\s*\*{0,2}Answer:\*{0,2}\s*/i, "").replace(/\*\*/g, "");
+const DOCUMENT_FILE_ACCEPT =
+  ".pdf,.doc,.docx,.pptx,.ppt,.xlsx,.xls,.csv,.odt,.odp,.ods,.html,.htm,.rtf,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,.bmp,.adoc,.bat,.c,.cc,.cfg,.conf,.cpp,.cs,.css,.go,.h,.ini,.java,.js,.jsx,.log,.php,.properties,.py,.rb,.rs,.sass,.scss,.sh,.sql,.tex,.toml,.ts,.tsx,.xml,.yaml,.yml,.ps1,.rst,.less,.json,.ipynb";
 
 export default function Home() {
   const [token, setToken] = useState("");
@@ -1681,7 +1683,7 @@ export default function Home() {
                       Upload notes
                       <input
                         type="file"
-                        accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,.bmp"
+                        accept={DOCUMENT_FILE_ACCEPT}
                         onChange={(event) => upload(event.target.files?.[0])}
                       />
                     </label>
@@ -1690,7 +1692,7 @@ export default function Home() {
                       Parse syllabus
                       <input
                         type="file"
-                        accept=".pdf,.docx,.txt,.md"
+                        accept={DOCUMENT_FILE_ACCEPT}
                         onChange={(event) => uploadSyllabus(event.target.files?.[0])}
                       />
                     </label>
@@ -1748,7 +1750,7 @@ export default function Home() {
                     id="course-upload"
                     className="visually-hidden"
                     type="file"
-                    accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,.bmp"
+                    accept={DOCUMENT_FILE_ACCEPT}
                     onChange={(event) => upload(event.target.files?.[0])}
                   />
                 </section>
