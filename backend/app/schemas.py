@@ -73,6 +73,9 @@ class GeneralChatInput(BaseModel):
     course_id: int | None = None
     document_ids: list[int] | None = None
     history: list[ChatTurnInput] = Field(default_factory=list, max_length=12)
+    attachment_name: str | None = Field(default=None, max_length=255)
+    attachment_text: str | None = Field(default=None, min_length=1, max_length=20000)
+    attachment_truncated: bool = False
 
 
 class StudyInput(BaseModel):

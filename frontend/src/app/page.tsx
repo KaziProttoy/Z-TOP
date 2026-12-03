@@ -26,6 +26,7 @@ import {
   LogOut,
   Moon,
   MessageSquareText,
+  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -109,6 +110,7 @@ export default function Home() {
   const [readerElapsedSeconds, setReaderElapsedSeconds] = useState(0);
   const [readerLoading, setReaderLoading] = useState(false);
   const [deletingDocumentId, setDeletingDocumentId] = useState<number | null>(null);
+  const [deletingCourseId, setDeletingCourseId] = useState<number | null>(null);
   const [deletingTaskId, setDeletingTaskId] = useState<number | null>(null);
   const [deletingPlanCourseId, setDeletingPlanCourseId] = useState<number | null>(null);
   const [planCourseToRemove, setPlanCourseToRemove] = useState<number | "">("");
@@ -124,6 +126,8 @@ export default function Home() {
   const [hoursPerDay, setHoursPerDay] = useState("1.5");
   const [question, setQuestion] = useState("");
   const [chatSending, setChatSending] = useState(false);
+  const [chatAttachment, setChatAttachment] = useState<File | null>(null);
+  const chatAttachmentInputRef = useRef<HTMLInputElement>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [chatCourseId, setChatCourseId] = useState<number | "">("");
   const [chatDocumentSelection, setChatDocumentSelection] = useState<{
@@ -380,6 +384,39 @@ export default function Home() {
     }
   }
 
+  async function removeCourse(course: Course) {
+    if (deletingCourseId !== null) return;
+    if (
+      !window.confirm(
+        `Delete ${course.code} - ${course.title}? This permanently removes its notes, flashcards, quizzes, and course chat history. Tasks and study sessions will be kept without this course. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    setDeletingCourseId(course.id);
+    setError("");
+    try {
+      await api(`/api/courses/${course.id}`, token, { method: "DELETE" });
+      if (courseDetailId === course.id) setCourseDetailId(null);
+      if (courseId === course.id) {
+        setCourseId(courses.find((item) => item.id !== course.id)?.id ?? "");
+        setStudyDocumentSelection(null);
+      }
+      if (chatCourseId === course.id) {
+        setChatCourseId("");
+        setChatDocumentSelection(null);
+        startNewChat();
+      }
+      if (planCourseToRemove === course.id) setPlanCourseToRemove("");
+      await refresh();
+      setNotice(`${course.code} deleted. Related tasks and study sessions were kept.`);
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setDeletingCourseId(null);
+    }
+  }
+
   async function removeStudyPlan() {
     const selectedCourse = courses.find((item) => item.id === selectedPlanCourseId);
     if (!selectedCourse || deletingTaskId !== null || deletingPlanCourseId !== null) return;
@@ -437,17 +474,43 @@ export default function Home() {
   function startNewChat() {
     setMessages([]);
     setQuestion("");
+    setChatAttachment(null);
   }
 
   async function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!question.trim() || chatSending) return;
     const text = question.trim();
+    const selectedFile = chatAttachment;
     setQuestion("");
     setChatSending(true);
     setError("");
-    setMessages((items) => [...items, { role: "user", text }]);
+    setMessages((items) => [
+      ...items,
+      { role: "user", text, attachmentName: selectedFile?.name },
+    ]);
     try {
+      let attachment: { fileName: string; text: string; truncated: boolean } | null = null;
+      if (selectedFile) {
+        const form = new FormData();
+        form.append("file", selectedFile);
+        const extractedAttachment = await api<{
+          fileName: string;
+          text: string;
+          truncated: boolean;
+        }>("/api/chat-attachments", token, {
+          method: "POST",
+          body: form,
+        });
+        attachment = extractedAttachment;
+        setMessages((items) =>
+          items.map((message, index) =>
+            index === items.length - 1 && message.role === "user"
+              ? { ...message, attachmentTruncated: extractedAttachment.truncated }
+              : message,
+          ),
+        );
+      }
       const result = await api<{
         answer: string;
         citations: Citation[];
@@ -458,12 +521,20 @@ export default function Home() {
           course_id: chatCourseId || null,
           document_ids: chatCourse?.documents.length ? effectiveChatDocumentIds : null,
           history: messages.slice(-12).map((message) => ({ role: message.role, content: message.text })),
+          ...(attachment
+            ? {
+                attachment_name: attachment.fileName,
+                attachment_text: attachment.text,
+                attachment_truncated: attachment.truncated,
+              }
+            : {}),
         }),
       });
       setMessages((items) => [
         ...items,
         { role: "assistant", text: result.answer, citations: result.citations },
       ]);
+      if (selectedFile) setChatAttachment(null);
     } catch (reason) {
       setMessages((items) => [
         ...items,
@@ -1633,6 +1704,8 @@ export default function Home() {
                     setView("Courses");
                   }}
                   onAdd={() => setCourseModal(true)}
+                  onDelete={(item) => void removeCourse(item)}
+                  deletingCourseId={deletingCourseId}
                 />
               </section>
             </>
@@ -1765,6 +1838,8 @@ export default function Home() {
                     setCourseDetailId(id);
                   }}
                   onAdd={() => setCourseModal(true)}
+                  onDelete={(item) => void removeCourse(item)}
+                  deletingCourseId={deletingCourseId}
                 />
               )}
             </section>
@@ -1930,7 +2005,7 @@ export default function Home() {
                 )}
                 <div className="chat-history-tools">
                   <span className="chat-unsaved-note">Messages are only kept while this page is open.</span>
-                  <button className="button button-outline" onClick={startNewChat}>
+                  <button className="button button-outline" disabled={chatSending} onClick={startNewChat}>
                     <Plus size={14} /> New chat
                   </button>
                 </div>
@@ -1989,6 +2064,13 @@ export default function Home() {
                               ? displayAssistantText(message.text)
                               : message.text}
                           </p>
+                          {message.attachmentName && (
+                            <div className="chat-message-attachment">
+                              <Paperclip size={13} />
+                              <span>{message.attachmentName}</span>
+                              {message.attachmentTruncated && <small>text truncated</small>}
+                            </div>
+                          )}
                           {message.citations?.map((citation, i) => citation.url ? (
                             <article className="citation citation-web" key={`${citation.url}-${i}`}>
                               <div><Globe2 size={14} /><strong>Web source</strong></div>
@@ -2015,7 +2097,51 @@ export default function Home() {
                     </div>
                   )}
                 </div>
+                {chatAttachment && (
+                  <div className="chat-attachment-preview" role="status">
+                    <Paperclip size={15} />
+                    <span title={chatAttachment.name}>{chatAttachment.name}</span>
+                    <button
+                      type="button"
+                      aria-label="Remove attached file"
+                      title="Remove file"
+                      disabled={chatSending}
+                      onClick={() => setChatAttachment(null)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
                 <form className="chat-compose" onSubmit={ask}>
+                  <button
+                    className="chat-attach-button"
+                    type="button"
+                    aria-label="Attach a file"
+                    title="Attach a file"
+                    disabled={chatSending}
+                    onClick={() => chatAttachmentInputRef.current?.click()}
+                  >
+                    <Paperclip size={17} />
+                  </button>
+                  <input
+                    ref={chatAttachmentInputRef}
+                    className="visually-hidden"
+                    type="file"
+                    accept={DOCUMENT_FILE_ACCEPT}
+                    aria-label="Choose a file to attach"
+                    disabled={chatSending}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = "";
+                      if (!file) return;
+                      if (file.size > 20 * 1024 * 1024) {
+                        setError("File must be 20 MB or smaller");
+                        return;
+                      }
+                      setError("");
+                      setChatAttachment(file);
+                    }}
+                  />
                   <input
                     value={question}
                     onChange={(event) => setQuestion(event.target.value)}
@@ -2715,10 +2841,14 @@ function CourseGrid({
   courses,
   onChoose,
   onAdd,
+  onDelete,
+  deletingCourseId,
 }: {
   courses: Course[];
   onChoose: (id: number) => void;
   onAdd: () => void;
+  onDelete: (course: Course) => void;
+  deletingCourseId: number | null;
 }) {
   if (!courses.length)
     return (
@@ -2739,29 +2869,47 @@ function CourseGrid({
   return (
     <div className="course-grid">
       {courses.map((course, index) => (
-        <button
-          className="course-card"
-          key={course.id}
-          onClick={() => onChoose(course.id)}
-        >
-          <div className={`course-card-banner banner-${index % 4}`}>
-            <span className="course-code">{course.code}</span>
-            <BookOpen size={22} strokeWidth={1.5} />
-          </div>
-          <div className="course-card-body">
-            <h3>{course.title}</h3>
-            <div className="course-card-meta">
-              <span>
-                <FileText size={14} />
-                {course.documents.length} notes
+        <div className="course-card-item" key={course.id}>
+          <button
+            className="course-card"
+            type="button"
+            onClick={() => onChoose(course.id)}
+          >
+            <div className={`course-card-banner banner-${index % 4}`}>
+              <span className="course-card-banner-identity">
+                <span className="course-code">{course.code}</span>
+                <BookOpen size={22} strokeWidth={1.5} />
               </span>
-              <span>{course.deckCount} sets</span>
             </div>
-            <span className="course-card-arrow">
-              <ArrowUpRight size={16} />
-            </span>
-          </div>
-        </button>
+            <div className="course-card-body">
+              <h3>{course.title}</h3>
+              <div className="course-card-meta">
+                <span>
+                  <FileText size={14} />
+                  {course.documents.length} notes
+                </span>
+                <span>{course.deckCount} sets</span>
+              </div>
+              <span className="course-card-arrow">
+                <ArrowUpRight size={16} />
+              </span>
+            </div>
+          </button>
+          <button
+            className="course-card-delete"
+            type="button"
+            aria-label={`Delete ${course.code} - ${course.title}`}
+            title={`Delete ${course.code}`}
+            disabled={deletingCourseId !== null}
+            onClick={() => onDelete(course)}
+          >
+            {deletingCourseId === course.id ? (
+              <LoaderCircle className="spin" size={16} />
+            ) : (
+              <Trash2 size={16} />
+            )}
+          </button>
+        </div>
       ))}
     </div>
   );
