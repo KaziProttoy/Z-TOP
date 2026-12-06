@@ -12,6 +12,7 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronLeft,
   ClipboardList,
   Clock3,
   Download,
@@ -25,6 +26,7 @@ import {
   LogOut,
   Moon,
   MessageSquareText,
+  Menu,
   Paperclip,
   Pencil,
   Plus,
@@ -96,6 +98,8 @@ export default function Home() {
   const brandLogo = darkMode ? "/z-top-logo-night.png" : "/z-top-logo-day.png";
   const [liveTime, setLiveTime] = useState("");
   const [view, setView] = useState<View>("Overview");
+  const [sidebarOpen, setSidebarOpen] = useState<boolean | null>(null);
+  const sidebarIsOpen = sidebarOpen ?? view === "Overview";
   const [courseId, setCourseId] = useState<number | "">("");
   const [courseDetailId, setCourseDetailId] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -762,7 +766,7 @@ export default function Home() {
         `Study plan created with ${result.tasks.length} sessions${result.baselineQuizScore === null ? "." : `, adjusted for your ${result.baselineQuizScore}% quiz average.`}`,
       );
       await refresh();
-      setView("Planner");
+      navigateToView("Planner");
     } catch (reason) {
       fail(reason);
     } finally {
@@ -770,8 +774,13 @@ export default function Home() {
     }
   }
 
-  function openView(nextView: View) {
+  function navigateToView(nextView: View) {
+    setSidebarOpen(null);
     setView(nextView);
+  }
+
+  function openView(nextView: View) {
+    navigateToView(nextView);
     if (nextView === "Courses") setCourseDetailId(null);
     if (nextView === "Progress" || nextView === "Overview") {
       void loadAnalytics();
@@ -937,7 +946,7 @@ export default function Home() {
     setMessages([]);
     setChatSessionId(null);
     setChatSessions([]);
-    setView("Overview");
+    navigateToView("Overview");
   }
 
   async function openStudentProfile() {
@@ -957,7 +966,7 @@ export default function Home() {
       setStudentProfile(profile);
       setProfilePhotoUrl(photoUrl);
       setProfileEditing(false);
-      setView("Profile");
+      navigateToView("Profile");
     } catch (reason) {
       fail(reason);
     } finally {
@@ -1352,10 +1361,10 @@ export default function Home() {
 
   return (
     <div
-      className={`app-shell ${view !== "Overview" ? "feature-mode" : ""} ${darkMode ? "dark-mode" : ""}`}
+      className={`app-shell ${view !== "Overview" ? "feature-mode" : ""} ${darkMode ? "dark-mode" : ""} ${sidebarIsOpen ? "sidebar-open" : "sidebar-closed"}`}
       data-gender={user.gender ?? undefined}
     >
-      <aside className="sidebar">
+      <aside className="sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
         <a className="wordmark" href="#home">
           <Image className="brand-logo brand-logo-sidebar" src={brandLogo} alt="Z-TOP" width={645} height={575} priority unoptimized />
         </a>
@@ -1404,21 +1413,47 @@ export default function Home() {
             </button>
           </div>
         </div>
+        <button
+          className="sidebar-collapse-button"
+          type="button"
+          aria-label="Collapse sidebar"
+          aria-controls="workspace-sidebar"
+          aria-expanded={sidebarIsOpen}
+          title="Collapse sidebar"
+          onClick={() => setSidebarOpen(false)}
+        >
+          <ChevronLeft size={18} />
+        </button>
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb">
-            {view !== "Overview" && (
+          <div className="topbar-leading">
+            {!sidebarIsOpen && (
               <button
-                className="back-to-overview"
+                className="sidebar-menu-toggle"
                 type="button"
-                onClick={() => openView("Overview")}
+                aria-label="Open navigation menu"
+                aria-controls="workspace-sidebar"
+                aria-expanded={sidebarIsOpen}
+                title="Open navigation menu"
+                onClick={() => setSidebarOpen(true)}
               >
-                <ArrowLeft size={14} />
-                Back
+                <Menu size={19} />
               </button>
             )}
-            Workspace <span>/</span> <strong>{view}</strong>
+            <div className="breadcrumb">
+              {view !== "Overview" && (
+                <button
+                  className="back-to-overview"
+                  type="button"
+                  onClick={() => openView("Overview")}
+                >
+                  <ArrowLeft size={14} />
+                  Back
+                </button>
+              )}
+              Workspace <span>/</span> <strong>{view}</strong>
+            </div>
           </div>
           <div className="topbar-right">
             <button
@@ -2060,7 +2095,7 @@ export default function Home() {
                       </div>
                       <button
                         className="text-button"
-                        onClick={() => setView("Planner")}
+                        onClick={() => navigateToView("Planner")}
                       >
                         Open planner <ArrowUpRight size={15} />
                       </button>
@@ -2152,7 +2187,7 @@ export default function Home() {
                                 void recordCourseAccess(course.id);
                                 setCourseId(course.id);
                                 setCourseDetailId(course.id);
-                                setView("Courses");
+                                navigateToView("Courses");
                               }}
                             >
                               <span
@@ -2227,7 +2262,7 @@ export default function Home() {
                         </p>
                         <button
                           className="text-button"
-                          onClick={() => setView("Courses")}
+                          onClick={() => navigateToView("Courses")}
                         >
                           {courses.length ? "Browse courses" : "Add a course"}{" "}
                           <ArrowUpRight size={14} />
