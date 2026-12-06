@@ -1,9 +1,16 @@
 export type { ReactNode } from 'react';
 
-export type User = { id: number; name: string; email: string };
+export type User = {
+  id: number;
+  name: string;
+  email: string;
+  gender?: "male" | "female" | null;
+  dateOfBirth?: string | null;
+};
 export type StudentProfile = {
   name: string;
   email: string;
+  gender: "male" | "female" | null;
   photoAvailable: boolean;
   fatherName: string;
   motherName: string;
@@ -42,6 +49,7 @@ export type Course = {
   code: string;
   title: string;
   color: string;
+  lastAccessedAt?: string | null;
   documents: Doc[];
   deckCount: number;
   quizCount: number;

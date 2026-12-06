@@ -84,36 +84,29 @@ Z-Top is intended to run as a **public website**, with the Next.js frontend and 
 
 Do not copy the example domain names above as real settings. Replace them with the actual URLs assigned by your hosting providers. The repository does not currently include provider-specific deployment configuration, so the exact click-by-click setup depends on where you host the frontend, backend, database, and storage.
 
-### Optional local development
+### Local development
 
-On Windows, start both the backend and frontend with:
-
-```powershell
-.\start-dev.ps1
-```
-
-The launcher starts only services that are not already running.
-
-Localhost is only for development on your own computer; it is not the public website address. If you or another developer later need to run the project locally, use the commands below.
-
-**Backend (from the repository root):**
-
-```bash
-cd backend
-python -m venv .venv
-# Windows PowerShell: .\\.venv\\Scripts\\Activate.ps1
-# macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-uvicorn app.main:app --reload --port 8000
-```
-
-**Frontend (in a second terminal):**
+Install the frontend dependencies and the backend's Python requirements first. On Windows, use the repository launcher or run this command from `frontend/`; both start the API and frontend if they are not already running:
 
 ```bash
 cd frontend
 npm install
 npm run dev
+```
+
+```powershell
+.\start-dev.ps1
+```
+
+To prepare the backend environment on any platform:
+
+```bash
+cd backend
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
 ```
 
 For local development, the frontend is at `http://localhost:3000` and the backend is at `http://localhost:8000`. These addresses are not used by visitors to the deployed website.

@@ -3,7 +3,6 @@
 import {
   ArrowDownLeft,
   ArrowLeft,
-  ArrowRight,
   ArrowUpRight,
   BarChart3,
   Bell,
@@ -28,20 +27,19 @@ import {
   MessageSquareText,
   Paperclip,
   Pencil,
-  Play,
   Plus,
+  Search,
   Send,
   Sparkles,
   Sun,
   Trash2,
-  Trophy,
   Upload,
   UserRound,
   UsersRound,
   X,
 } from "lucide-react";
 import Image from "next/image";
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { api, apiFile } from '@/lib/api';
 import type { Analytics, Asset, Citation, Course, Data, Doc, Message, OriginalFile, QuizResult, ReaderMaterial, StudentProfile, Task, User, View } from '@/lib/types';
@@ -55,6 +53,7 @@ const nav: { label: View; icon: typeof LayoutDashboard }[] = [
   { label: "Planner", icon: CalendarDays },
   { label: "Progress", icon: BarChart3 },
 ];
+const semesterCoursePalette = ["#075b5a", "#2b3e84", "#b94f2f", "#285c42"];
 const dateLabel = (value: string) =>
   new Date(value).toLocaleDateString("en-US", {
     month: "short",
@@ -67,6 +66,12 @@ const formatDuration = (totalSeconds: number) => {
   return hours
     ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
     : `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+};
+const greetingForHour = (hour: number) => {
+  if (hour < 5 || hour >= 21) return "Good night";
+  if (hour < 12) return "Good morning";
+  if (hour < 17) return "Good afternoon";
+  return "Good evening";
 };
 const displayAssistantText = (text: string) =>
   text.replace(/^\s*\*{0,2}Answer:\*{0,2}\s*/i, "").replace(/\*\*/g, "");
@@ -105,7 +110,10 @@ export default function Home() {
   const [profilePhotoSaving, setProfilePhotoSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [authMode, setAuthMode] = useState<"register" | "login">("login");
-  const [name, setName] = useState("");
+  const [signupFirstName, setSignupFirstName] = useState("");
+  const [signupLastName, setSignupLastName] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [gender, setGender] = useState<"male" | "female" | "">("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -125,6 +133,10 @@ export default function Home() {
   const [courseModal, setCourseModal] = useState(false);
   const [courseCode, setCourseCode] = useState("");
   const [courseTitle, setCourseTitle] = useState("");
+  const [courseNotesSearch, setCourseNotesSearch] = useState("");
+  const [noteUploadOpen, setNoteUploadOpen] = useState(false);
+  const [noteUploadCourseId, setNoteUploadCourseId] = useState<number | "">("");
+  const [noteUploadFile, setNoteUploadFile] = useState<File | null>(null);
   const [taskModal, setTaskModal] = useState(false);
   const [planModal, setPlanModal] = useState(false);
   const [taskTitle, setTaskTitle] = useState("");
@@ -145,6 +157,7 @@ export default function Home() {
     documentIds: number[];
   } | null>(null);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [asset, setAsset] = useState<Asset | null>(null);
   const [studyMode, setStudyMode] = useState<"flashcards" | "quiz" | "summary">(
     "flashcards",
@@ -154,6 +167,12 @@ export default function Home() {
     documentIds: number[];
   } | null>(null);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
+  const [plannerDropTarget, setPlannerDropTarget] = useState<Task["status"] | null>(null);
+  const [plannerCourseFilter, setPlannerCourseFilter] = useState<number | "all">("all");
+  const [plannerSearch, setPlannerSearch] = useState("");
+  const [plannerLayout, setPlannerLayout] = useState<"board" | "timeline">("board");
+  const [plannerSyncState, setPlannerSyncState] = useState<"idle" | "checking" | "online" | "offline">("idle");
+  const [plannerSyncMessage, setPlannerSyncMessage] = useState("");
 
   useEffect(() => {
     localStorage.setItem("z-top-dark-mode", String(darkMode));
@@ -170,10 +189,28 @@ export default function Home() {
     return () => window.clearInterval(intervalId);
   }, []);
 
+  const loadAnalytics = useCallback(async (authToken = token) => {
+    setAnalyticsLoading(true);
+    try {
+      setAnalytics(await api<Analytics>("/api/analytics", authToken));
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "The request could not be completed.",
+      );
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, [token]);
+
   async function refresh(authToken = token) {
     const result = await api<Data>("/api/dashboard", authToken);
     setData(result);
     if (result.courses.length && !courseId) setCourseId(result.courses[0].id);
+    if (view === "Overview" || view === "Progress") {
+      void loadAnalytics(authToken);
+    }
   }
 
   useEffect(() => {
@@ -185,14 +222,29 @@ export default function Home() {
         return Promise.all([
           api<User>("/api/auth/me", saved),
           api<Data>("/api/dashboard", saved),
-        ]);
+        ]).then(([profile, dashboard]) => ({
+          profile,
+          dashboard,
+          authToken: saved,
+        }));
       })
       .then((result) => {
         if (result) {
-          const [profile, dashboard] = result;
+          const { profile, dashboard, authToken } = result;
           setUser(profile);
           setData(dashboard);
           if (dashboard.courses.length) setCourseId(dashboard.courses[0].id);
+          setAnalyticsLoading(true);
+          void api<Analytics>("/api/analytics", authToken)
+            .then(setAnalytics)
+            .catch((reason: unknown) => {
+              setError(
+                reason instanceof Error
+                  ? reason.message
+                  : "The request could not be completed.",
+              );
+            })
+            .finally(() => setAnalyticsLoading(false));
         }
       })
       .catch(() => {
@@ -315,7 +367,14 @@ export default function Home() {
           method: "POST",
           body: JSON.stringify(
             authMode === "register"
-              ? { name, email, password }
+              ? {
+                  first_name: signupFirstName,
+                  last_name: signupLastName,
+                  date_of_birth: dateOfBirth,
+                  gender,
+                  email,
+                  password,
+                }
               : { email, password },
           ),
         },
@@ -380,6 +439,24 @@ export default function Home() {
       fail(reason);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function checkPlannerSync() {
+    setPlannerSyncState("checking");
+    setPlannerSyncMessage("");
+    try {
+      const health = await api<{ status: string }>("/api/health", token);
+      if (health.status !== "ok") throw new Error("The API returned an unhealthy status.");
+      setPlannerSyncState("online");
+      setPlannerSyncMessage("Backend is reachable. Planner changes sync with your account.");
+    } catch (reason) {
+      setPlannerSyncState("offline");
+      setPlannerSyncMessage(
+        reason instanceof Error
+          ? `Backend unavailable: ${reason.message}`
+          : "Could not check the backend status.",
+      );
     }
   }
 
@@ -478,23 +555,37 @@ export default function Home() {
     }
   }
 
-  async function upload(file?: File) {
-    if (!file || !courseId) return;
+  async function upload(
+    file?: File,
+    targetCourseId: number | "" = courseId,
+  ): Promise<boolean> {
+    if (!file || !targetCourseId) return false;
     const form = new FormData();
     form.append("file", file);
     setBusy(true);
     setError("");
     try {
-      await api(`/api/courses/${courseId}/documents`, token, {
+      await api(`/api/courses/${targetCourseId}/documents`, token, {
         method: "POST",
         body: form,
       });
       setNotice(`${file.name} added to course materials.`);
       await refresh();
+      return true;
     } catch (reason) {
       fail(reason);
+      return false;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function uploadNoteFromNotes(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!noteUploadCourseId || !noteUploadFile) return;
+    if (await upload(noteUploadFile, noteUploadCourseId)) {
+      setNoteUploadOpen(false);
+      setNoteUploadFile(null);
     }
   }
 
@@ -623,14 +714,6 @@ export default function Home() {
     }
   }
 
-  async function loadAnalytics() {
-    try {
-      setAnalytics(await api<Analytics>("/api/analytics", token));
-    } catch (reason) {
-      fail(reason);
-    }
-  }
-
   async function uploadSyllabus(file?: File) {
     if (!file || !courseId) return;
     const form = new FormData();
@@ -690,12 +773,43 @@ export default function Home() {
   function openView(nextView: View) {
     setView(nextView);
     if (nextView === "Courses") setCourseDetailId(null);
-    if (nextView === "Progress") void loadAnalytics();
+    if (nextView === "Progress" || nextView === "Overview") {
+      void loadAnalytics();
+    }
     if (nextView === "Z-Chat") startNewChat();
   }
 
+  const recordCourseAccess = useCallback(async (courseId: number) => {
+    try {
+      const result = await api<{ lastAccessedAt: string }>(
+        `/api/courses/${courseId}/access`,
+        token,
+        { method: "POST" },
+      );
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              courses: current.courses.map((item) =>
+                item.id === courseId
+                  ? { ...item, lastAccessedAt: result.lastAccessedAt }
+                  : item,
+              ),
+            }
+          : current,
+      );
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "The request could not be completed.",
+      );
+    }
+  }, [token]);
+
   async function generate() {
     if (!courseId || !selectedStudyDocumentIds.length) return;
+    void recordCourseAccess(courseId);
     setBusy(true);
     setError("");
     try {
@@ -717,19 +831,26 @@ export default function Home() {
     }
   }
 
-  async function logSession() {
+  const logSession = useCallback(async () => {
     if (!courseId) return;
+    void recordCourseAccess(courseId);
     try {
       await api("/api/study-sessions", token, {
         method: "POST",
         body: JSON.stringify({ minutes: 25, course_id: courseId }),
       });
+      setError("");
       setNotice("25-minute study session logged.");
-      await refresh();
+      setData(await api<Data>("/api/dashboard", token));
+      await loadAnalytics();
     } catch (reason) {
-      fail(reason);
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "The request could not be completed.",
+      );
     }
-  }
+  }, [courseId, loadAnalytics, recordCourseAccess, token]);
 
   async function openDocument(doc: Doc, documentCourseId = courseId) {
     if (!documentCourseId || readerLoading) return;
@@ -741,6 +862,7 @@ export default function Home() {
         `/api/courses/${documentCourseId}/documents/${doc.id}`,
         token,
       );
+      void recordCourseAccess(documentCourseId);
       let original: OriginalFile | null = null;
       try {
         original = await apiFile(
@@ -809,6 +931,7 @@ export default function Home() {
     setToken("");
     setUser(null);
     setData(null);
+    setAnalytics(null);
     setStudentProfile(null);
     setProfilePhotoUrl(null);
     setMessages([]);
@@ -897,6 +1020,7 @@ export default function Home() {
         method: "PUT",
         body: JSON.stringify({
           name: studentProfile.name,
+          gender: studentProfile.gender,
           father_name: studentProfile.fatherName,
           mother_name: studentProfile.motherName,
           phone: studentProfile.phone,
@@ -919,7 +1043,11 @@ export default function Home() {
         }),
       });
       setStudentProfile(updated);
-      setUser((current) => current ? { ...current, name: updated.name } : current);
+      setUser((current) =>
+        current
+          ? { ...current, name: updated.name, gender: updated.gender }
+          : current,
+      );
       setNotice("Student profile saved.");
     } catch (reason) {
       fail(reason);
@@ -938,7 +1066,10 @@ export default function Home() {
 
   if (!user)
     return (
-      <main className={`auth-page ${darkMode ? "dark-mode" : ""}`}>
+      <main
+        className={`auth-page ${darkMode ? "dark-mode" : ""}`}
+        data-gender={authMode === "register" ? gender || undefined : undefined}
+      >
         <header className="auth-nav">
           <a className="auth-logo" href="#home" aria-label="Z-Top home">
             <Image className="brand-logo brand-logo-auth" src={brandLogo} alt="Z-TOP" width={645} height={575} priority unoptimized />
@@ -966,10 +1097,39 @@ export default function Home() {
               <p className="auth-intro">{authMode === "register" ? "Start building a calmer, more connected study routine." : "Log in to your Z-TOP academic co-pilot"}</p>
               <form onSubmit={signIn} className="auth-form">
                 {authMode === "register" && (
-                  <label className="auth-field">
-                    <span>Full name</span>
-                    <input required autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Alex Morgan" />
-                  </label>
+                  <>
+                    <div className="auth-field-row">
+                      <label className="auth-field">
+                        <span>First name</span>
+                        <input required maxLength={60} autoComplete="given-name" value={signupFirstName} onChange={(event) => setSignupFirstName(event.target.value)} placeholder="Alex" />
+                      </label>
+                      <label className="auth-field">
+                        <span>Last name</span>
+                        <input required maxLength={60} autoComplete="family-name" value={signupLastName} onChange={(event) => setSignupLastName(event.target.value)} placeholder="Morgan" />
+                      </label>
+                    </div>
+                    <div className="auth-field-row">
+                      <label className="auth-field">
+                        <span>Date of birth</span>
+                        <input required type="date" autoComplete="bday" value={dateOfBirth} onChange={(event) => setDateOfBirth(event.target.value)} />
+                      </label>
+                      <label className="auth-field">
+                        <span>Gender</span>
+                        <select
+                          required
+                          value={gender}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setGender(value === "male" || value === "female" ? value : "");
+                          }}
+                        >
+                          <option value="" disabled>Select gender</option>
+                          <option value="female">Female</option>
+                          <option value="male">Male</option>
+                        </select>
+                      </label>
+                    </div>
+                  </>
                 )}
                 <label className="auth-field">
                   <span>Email address</span>
@@ -1028,7 +1188,44 @@ export default function Home() {
 
   const courses = data?.courses ?? [];
   const coursesWithNotes = courses.filter((item) => item.documents.length > 0);
+  const normalizedNotesSearch = courseNotesSearch.trim().toLowerCase();
+  const filteredCoursesWithNotes = coursesWithNotes
+    .map((item) => ({
+      ...item,
+      documents: item.documents.filter((doc) =>
+        `${item.code} ${item.title} ${doc.fileName}`
+          .toLowerCase()
+          .includes(normalizedNotesSearch),
+      ),
+    }))
+    .filter((item) => item.documents.length > 0);
+  const recentlyAccessedCourses = courses
+    .filter((item) => item.lastAccessedAt)
+    .sort(
+      (left, right) =>
+        Date.parse(right.lastAccessedAt ?? "") -
+        Date.parse(left.lastAccessedAt ?? ""),
+    )
+    .slice(0, 3);
   const tasks = data?.tasks ?? [];
+  const plannerSearchTerm = plannerSearch.trim().toLowerCase();
+  const filteredPlannerTasks = tasks.filter((task) => {
+    if (plannerCourseFilter !== "all" && task.courseId !== plannerCourseFilter) return false;
+    if (!plannerSearchTerm) return true;
+    const taskCourse = courses.find((item) => item.id === task.courseId);
+    const searchableText = [
+      task.title,
+      taskCourse?.code,
+      taskCourse?.title,
+      task.courseId === null ? "personal" : "",
+      task.dueDate,
+      dateLabel(task.dueDate),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return searchableText.includes(plannerSearchTerm);
+  });
   const generatedPlanCourses = courses.filter((item) =>
     tasks.some(
       (task) => task.courseId === item.id && task.title.startsWith("[Plan]"),
@@ -1040,6 +1237,12 @@ export default function Home() {
     ? planCourseToRemove
     : (generatedPlanCourses[0]?.id ?? "");
   const course = courses.find((item) => item.id === courseId);
+  const courseQuizAverage = course
+    ? analytics?.courses.find((item) => item.id === course.id)?.averageScore ?? null
+    : null;
+  const courseQuizPercent = courseQuizAverage === null
+    ? 0
+    : Math.max(0, Math.min(100, Math.round(courseQuizAverage)));
   const courseDetail = courses.find((item) => item.id === courseDetailId);
   const chatCourse = courses.find((item) => item.id === chatCourseId);
   const selectedChatDocumentIds = chatCourse
@@ -1086,6 +1289,46 @@ export default function Home() {
         },
       ].filter((entry) => entry.institution.trim())
     : [];
+  const exportStudentDossier = () => {
+    if (!studentProfile) return;
+    const lines = [
+      "STUDENT DOSSIER",
+      "",
+      `Name: ${studentProfile.name}`,
+      `Email: ${studentProfile.email}`,
+      `Phone: ${studentProfile.phone || "Not provided"}`,
+      `Location: ${studentProfile.location || "Not provided"}`,
+      "",
+      "ACADEMIC HISTORY",
+      ...[...educationHistory].reverse().map((entry) => {
+        const details = [entry.primary, entry.secondary].filter(Boolean).join(" • ");
+        const years = entry.startYear && entry.passoutYear
+          ? `${entry.startYear}–${entry.level === "University" ? "Expected " : ""}${entry.passoutYear}`
+          : entry.passoutYear
+            ? `${entry.yearLabel} ${entry.passoutYear}`
+            : entry.startYear
+              ? `Started ${entry.startYear}`
+              : "";
+        return `- ${entry.level}: ${entry.institution}${details ? ` — ${details}` : ""}${years ? ` (${years})` : ""}`;
+      }),
+      "",
+      "GUARDIANS",
+      `Father: ${studentProfile.fatherName || "Not provided"}`,
+      `Mother: ${studentProfile.motherName || "Not provided"}`,
+    ];
+    const url = URL.createObjectURL(
+      new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" }),
+    );
+    const link = document.createElement("a");
+    const safeName = studentProfile.name.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "");
+    link.href = url;
+    link.download = `${safeName || "student"}_dossier.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice("Student dossier exported.");
+  };
   const pending = tasks.filter((task) => task.status !== "COMPLETED");
   const today = new Date().toLocaleDateString("en-US", {
     weekday: "long",
@@ -1097,9 +1340,21 @@ export default function Home() {
   const averageScore = scoredCourses.length
     ? Math.round(scoredCourses.reduce((sum, item) => sum + (item.averageScore ?? 0), 0) / scoredCourses.length)
     : null;
+  const totalQuizAttempts = analytics?.courses.reduce(
+    (sum, item) => sum + item.quizAttempts,
+    0,
+  ) ?? 0;
+  const progressStudyMinutes = analytics?.studyMinutesWeek ?? 0;
+  const progressChartMax = Math.max(
+    60,
+    ...(analytics?.dailyStudy.map((day) => day.minutes) ?? [0]),
+  );
 
   return (
-    <div className={`app-shell ${view !== "Overview" ? "feature-mode" : ""} ${darkMode ? "dark-mode" : ""}`}>
+    <div
+      className={`app-shell ${view !== "Overview" ? "feature-mode" : ""} ${darkMode ? "dark-mode" : ""}`}
+      data-gender={user.gender ?? undefined}
+    >
       <aside className="sidebar">
         <a className="wordmark" href="#home">
           <Image className="brand-logo brand-logo-sidebar" src={brandLogo} alt="Z-TOP" width={645} height={575} priority unoptimized />
@@ -1299,52 +1554,100 @@ export default function Home() {
                     <span>Student profile</span>
                     <strong>Personal dossier</strong>
                   </div>
-                  <header className="dossier-hero">
-                    <div className="dossier-identity">
-                      <div
-                        className={`dossier-photo ${profilePhotoUrl ? "dossier-photo-image" : ""}`}
-                        role={profilePhotoUrl ? "img" : undefined}
-                        aria-label={profilePhotoUrl ? `${studentProfile.name} profile photo` : undefined}
-                        style={profilePhotoUrl ? { backgroundImage: `url("${profilePhotoUrl}")` } : undefined}
-                      >
-                        {!profilePhotoUrl && studentProfile.name.slice(0, 1).toUpperCase()}
-                      </div>
-                      <div className="dossier-title-block">
-                        <p className="eyebrow">STUDENT DOSSIER</p>
-                        <h1>{studentProfile.name}</h1>
-                        <p className="dossier-subtitle">
-                          {[studentProfile.fieldOfStudy, studentProfile.institution].filter(Boolean).join(" • ") || "Student profile"}
-                        </p>
-                        {(studentProfile.educationLevel || studentProfile.currentYear || studentProfile.expectedGraduationYear) && (
-                          <div className="dossier-meta">
-                            {studentProfile.educationLevel && <span>{studentProfile.educationLevel}</span>}
-                            {studentProfile.currentYear && <span>{studentProfile.currentYear}</span>}
-                            {studentProfile.expectedGraduationYear && <span>Expected graduation {studentProfile.expectedGraduationYear}</span>}
-                          </div>
-                        )}
-                      </div>
+                  <section className="dossier-profile-card" aria-label="Student dossier">
+                    <div className="dossier-cover">
+                      <span className="dossier-cover-badge">
+                        <GraduationCap size={14} />
+                        Personal academic profile
+                      </span>
                     </div>
-                    <button
-                      className="button button-dark dossier-edit-button"
-                      type="button"
-                      onClick={() => setProfileEditing(true)}
-                    >
-                      <Pencil size={15} />
-                      Edit profile
-                    </button>
-                  </header>
+                    <div className="dossier-profile-content">
+                      <header className="dossier-identity-row">
+                        <div className="dossier-identity">
+                          <div className="dossier-photo-wrap">
+                            <div
+                              className={`dossier-photo ${profilePhotoUrl ? "dossier-photo-image" : ""}`}
+                              role={profilePhotoUrl ? "img" : undefined}
+                              aria-label={profilePhotoUrl ? `${studentProfile.name} profile photo` : undefined}
+                              style={profilePhotoUrl ? { backgroundImage: `url("${profilePhotoUrl}")` } : undefined}
+                            >
+                              {!profilePhotoUrl && studentProfile.name.slice(0, 1).toUpperCase()}
+                            </div>
+                            <button
+                              className="dossier-photo-edit"
+                              type="button"
+                              onClick={() => setProfileEditing(true)}
+                              aria-label="Edit profile photo"
+                            >
+                              <Camera size={13} />
+                              Photo
+                            </button>
+                          </div>
+                          <div className="dossier-title-block">
+                            <p className="eyebrow">STUDENT DOSSIER</p>
+                            <h1>{studentProfile.name}</h1>
+                            <p className="dossier-subtitle">
+                              {[studentProfile.fieldOfStudy, studentProfile.institution].filter(Boolean).join(" • ") || "Student profile"}
+                            </p>
+                            {(studentProfile.educationLevel || studentProfile.currentYear || studentProfile.expectedGraduationYear) && (
+                              <div className="dossier-meta">
+                                {studentProfile.educationLevel && <span>{studentProfile.educationLevel}</span>}
+                                {studentProfile.currentYear && <span>{studentProfile.currentYear}</span>}
+                                {studentProfile.expectedGraduationYear && <span>Expected graduation {studentProfile.expectedGraduationYear}</span>}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="dossier-actions">
+                          <button
+                            className="button button-outline"
+                            type="button"
+                            onClick={exportStudentDossier}
+                          >
+                            <Download size={15} />
+                            Export dossier
+                          </button>
+                          <button
+                            className="button button-dark dossier-edit-button"
+                            type="button"
+                            onClick={() => setProfileEditing(true)}
+                          >
+                            <Pencil size={15} />
+                            Edit profile
+                          </button>
+                        </div>
+                      </header>
+                    </div>
+                  </section>
                   <div className="dossier-grid">
-                    <section className="dossier-card dossier-academics">
-                      <div className="dossier-card-heading">
-                        <GraduationCap size={18} />
+                    <section className="dossier-academics">
+                      <div className="dossier-section-heading">
+                        <div className="dossier-section-icon">
+                          <GraduationCap size={17} />
+                        </div>
                         <h2>Academic history</h2>
+                        <button
+                          className="dossier-section-action"
+                          type="button"
+                          onClick={() => setProfileEditing(true)}
+                        >
+                          <Pencil size={13} />
+                          Edit history
+                        </button>
                       </div>
                       {educationHistory.length ? (
                         <div className="dossier-history-list">
-                          {educationHistory.map((entry) => (
+                          {[...educationHistory].reverse().map((entry) => (
                             <article className="dossier-academic-entry" key={`${entry.level}-${entry.institution}`}>
+                              <span
+                                className={`dossier-timeline-node${entry.level === "University" ? " active" : ""}`}
+                                aria-hidden="true"
+                              />
                               <div className="dossier-entry-title">
-                                <h3>{entry.institution}</h3>
+                                <div>
+                                  <h3>{entry.institution}</h3>
+                                  <p>{[entry.level, entry.primary, entry.secondary].filter(Boolean).join(" • ")}</p>
+                                </div>
                                 <span>
                                   {entry.startYear && entry.passoutYear
                                     ? `${entry.startYear}–${entry.level === "University" ? "Expected " : ""}${entry.passoutYear}`
@@ -1355,7 +1658,6 @@ export default function Home() {
                                         : entry.level}
                                 </span>
                               </div>
-                              <p>{[entry.level, entry.primary, entry.secondary].filter(Boolean).join(" • ")}</p>
                               {(entry.primary || entry.secondary || (entry.level === "University" && studentProfile.currentYear)) && (
                                 <div className="dossier-academic-facts">
                                   {entry.primary && (
@@ -1389,9 +1691,11 @@ export default function Home() {
                       )}
                     </section>
                     <aside className="dossier-side">
-                      <section className="dossier-card">
-                        <div className="dossier-card-heading dossier-contact-heading">
-                          <UserRound size={17} />
+                      <section className="dossier-side-section">
+                        <div className="dossier-section-heading">
+                          <div className="dossier-section-icon">
+                            <UserRound size={16} />
+                          </div>
                           <h2>Personal &amp; contact</h2>
                         </div>
                         <dl className="dossier-details">
@@ -1401,9 +1705,11 @@ export default function Home() {
                           {studentProfile.location && <div><dt>Location</dt><dd>{studentProfile.location}</dd></div>}
                         </dl>
                       </section>
-                      <section className="dossier-card">
-                        <div className="dossier-card-heading dossier-guardians-heading">
-                          <UsersRound size={17} />
+                      <section className="dossier-side-section">
+                        <div className="dossier-section-heading">
+                          <div className="dossier-section-icon dossier-guardians-icon">
+                            <UsersRound size={16} />
+                          </div>
                           <h2>Guardians</h2>
                         </div>
                         {studentProfile.fatherName || studentProfile.motherName ? (
@@ -1417,7 +1723,7 @@ export default function Home() {
                           </div>
                         ) : (
                           <div className="dossier-empty">
-                            <p>Guardian names haven&apos;t been added.</p>
+                            <p>Guardian names haven&apos;t been added yet.</p>
                             <button
                               className="text-button"
                               type="button"
@@ -1427,6 +1733,49 @@ export default function Home() {
                             </button>
                           </div>
                         )}
+                      </section>
+                      <section className="dossier-snapshot-card" aria-label="Workspace snapshot">
+                        <div className="dossier-snapshot-heading">
+                          <div>
+                            <p className="eyebrow">YOUR WORKSPACE</p>
+                            <h3>Learning snapshot</h3>
+                          </div>
+                          <span className="dossier-streak">
+                            <Sparkles size={13} />
+                            {analytics ? `${analytics.streakDays}d streak` : "Activity pending"}
+                          </span>
+                        </div>
+                        <div className="dossier-course-pills">
+                          {courses.length ? courses.slice(0, 4).map((courseItem) => (
+                            <span key={courseItem.id}>{courseItem.code}</span>
+                          )) : <span className="dossier-no-courses">No courses yet</span>}
+                          {courses.length > 4 && <span>+{courses.length - 4} more</span>}
+                        </div>
+                        <div className="dossier-snapshot-stats">
+                          <div>
+                            <span>Open tasks</span>
+                            <strong>{pending.length}</strong>
+                          </div>
+                          <div>
+                            <span>Study this week</span>
+                            <strong>
+                              {analytics
+                                ? `${Math.floor(progressStudyMinutes / 60)}h ${progressStudyMinutes % 60}m`
+                                : "—"}
+                            </strong>
+                          </div>
+                        </div>
+                        <div className="dossier-quick-links">
+                          <button type="button" onClick={() => openView("Planner")}>
+                            Planner <ArrowUpRight size={12} />
+                          </button>
+                          <button type="button" onClick={() => openView("Z-Study")}>
+                            Z-Study <ArrowUpRight size={12} />
+                          </button>
+                          <button type="button" onClick={() => openView("Progress")}>
+                            Progress <ArrowUpRight size={12} />
+                          </button>
+                        </div>
                       </section>
                     </aside>
                   </div>
@@ -1499,6 +1848,31 @@ export default function Home() {
                         <label className="profile-field">
                           <span>Full name</span>
                           <input required maxLength={120} autoComplete="name" value={studentProfile.name} onChange={(event) => setStudentProfile({ ...studentProfile, name: event.target.value })} />
+                        </label>
+                        <label className="profile-field">
+                          <span>Gender for study-space photo</span>
+                          <select
+                            required
+                            value={studentProfile.gender ?? ""}
+                            onChange={(event) => {
+                              const selectedGender = event.target.value;
+                              if (
+                                selectedGender === "male" ||
+                                selectedGender === "female"
+                              ) {
+                                setStudentProfile({
+                                  ...studentProfile,
+                                  gender: selectedGender,
+                                });
+                              }
+                            }}
+                          >
+                            <option value="" disabled>
+                              Select gender
+                            </option>
+                            <option value="female">Female</option>
+                            <option value="male">Male</option>
+                          </select>
                         </label>
                         <label className="profile-field">
                           <span>Account email</span>
@@ -1629,7 +2003,7 @@ export default function Home() {
               <section className="welcome-row">
                 <div className="welcome-copy">
                   <p className="welcome-greeting">Hello, {user.name}!</p>
-                  <h1>Good morning, {firstName}.</h1>
+                  <h1>{greetingForHour(new Date().getHours())}, {firstName}.</h1>
                   <p className="muted">
                     A little progress each day leads you closer to your goals.
                   </p>
@@ -1646,7 +2020,7 @@ export default function Home() {
                 <Stat
                   label="COURSES"
                   value={data?.stats.courseCount ?? 0}
-                  note="My enrolled courses"
+                  note="Enrolled"
                   className="stat-green"
                   icon={<BookOpen size={17} />}
                   onClick={() => openView("Courses")}
@@ -1662,7 +2036,7 @@ export default function Home() {
                 <Stat
                   label="STUDY TIME"
                   value={`${Math.floor((data?.stats.studyMinutes ?? 0) / 60)}h ${(data?.stats.studyMinutes ?? 0) % 60}m`}
-                  note="Logged this week"
+                  note="This week"
                   className="stat-peach"
                   icon={<Clock3 size={17} />}
                   onClick={() => openView("Progress")}
@@ -1670,128 +2044,301 @@ export default function Home() {
                 <Stat
                   label="COURSE NOTES"
                   value={data?.stats.documents ?? 0}
-                  note="Notes to review"
+                  note="To review"
                   className="stat-blue"
                   icon={<FileText size={17} />}
                   onClick={() => openView("Course Notes")}
                 />
               </section>
               <div className="dashboard-grid">
-                <section className="panel upcoming-panel">
-                  <div className="panel-heading">
-                    <div>
-                      <p className="eyebrow">KEEP YOUR MOMENTUM</p>
-                      <h2>Coming up</h2>
+                <div className="dashboard-left">
+                  <section className="panel upcoming-panel">
+                    <div className="panel-heading">
+                      <div>
+                        <p className="eyebrow">KEEP YOUR MOMENTUM</p>
+                        <h2>Coming up</h2>
+                      </div>
+                      <button
+                        className="text-button"
+                        onClick={() => setView("Planner")}
+                      >
+                        Open planner <ArrowUpRight size={15} />
+                      </button>
                     </div>
-                    <button
-                      className="text-button"
-                      onClick={() => setView("Planner")}
-                    >
-                      Open planner <ArrowUpRight size={15} />
-                    </button>
+                    {pending.length ? (
+                      <div className="task-list">
+                        {pending.slice(0, 5).map((task) => (
+                          <div className="task-row" key={task.id}>
+                            <button
+                              className="task-check"
+                              onClick={() => moveTask(task, "COMPLETED")}
+                              aria-label={`Complete ${task.title}`}
+                            >
+                              <Check size={14} />
+                            </button>
+                            <span className="task-row-title">
+                              {task.title}
+                              <small>
+                                {courses.find((item) => item.id === task.courseId)
+                                  ?.code ?? "Personal"}
+                              </small>
+                            </span>
+                            <span
+                              className="priority-pill"
+                              data-priority={task.priority.toLowerCase()}
+                            >
+                              {task.priority.toLowerCase()}
+                            </span>
+                            <span className="task-date">
+                              {dateLabel(task.dueDate)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <EmptyState
+                        title="Nothing due just yet"
+                        body="Add your next deadline and keep the week in view."
+                        action="Add a deadline"
+                        onClick={() => setTaskModal(true)}
+                      />
+                    )}
+                  </section>
+                  <section className="semester-block">
+                    <div className="semester-heading">
+                      <div>
+                        <p className="eyebrow">YOUR COURSE ACTIVITY</p>
+                        <h2>Recently accessed</h2>
+                      </div>
+                      <span className="semester-summary">
+                        {recentlyAccessedCourses.length} of 3 recent
+                      </span>
+                    </div>
+                    {recentlyAccessedCourses.length ? (
+                      <div className="semester-course-grid">
+                        {recentlyAccessedCourses.map((course, index) => {
+                          const courseDeadlines = pending.filter(
+                            (task) => task.courseId === course.id,
+                          ).length;
+                          const courseBandColor =
+                            course.color.toLowerCase() === "#2e7966"
+                              ? semesterCoursePalette[
+                                  index % semesterCoursePalette.length
+                                ]
+                              : course.color;
+                          const latestNote = [...course.documents].sort(
+                            (left, right) =>
+                              Date.parse(right.uploadedAt) -
+                              Date.parse(left.uploadedAt),
+                          )[0];
+                          const averageScore =
+                            analytics?.courses.find(
+                              (item) => item.id === course.id,
+                            )?.averageScore ?? null;
+                          const quizScore =
+                            averageScore === null
+                              ? 0
+                              : Math.max(
+                                  0,
+                                  Math.min(100, Math.round(averageScore)),
+                                );
+                          return (
+                            <button
+                              className="semester-course"
+                              key={course.id}
+                              type="button"
+                              style={{ backgroundColor: courseBandColor }}
+                              onClick={() => {
+                                void recordCourseAccess(course.id);
+                                setCourseId(course.id);
+                                setCourseDetailId(course.id);
+                                setView("Courses");
+                              }}
+                            >
+                              <span
+                                className="semester-course-thumbnail"
+                                aria-hidden="true"
+                              >
+                                <BookOpen size={22} />
+                              </span>
+                              <span className="semester-course-copy">
+                                <span className="semester-course-meta">
+                                  <strong>{course.code}</strong>
+                                  <span className="semester-note-badge">
+                                    {course.documents.length}{" "}
+                                    {course.documents.length === 1 ? "Note" : "Notes"}
+                                  </span>
+                                  <span
+                                    className={`semester-deadline-badge ${courseDeadlines ? "" : "on-track"}`}
+                                  >
+                                    {courseDeadlines
+                                      ? `${courseDeadlines} ${courseDeadlines === 1 ? "Deadline" : "Deadlines"}`
+                                      : "On track"}
+                                  </span>
+                                </span>
+                                <strong className="semester-course-title">
+                                  {course.title}
+                                </strong>
+                              </span>
+                              <span className="semester-note-preview">
+                                <span className="semester-note-preview-heading">
+                                  <FileText size={12} aria-hidden="true" />
+                                  Latest note
+                                </span>
+                                <span className="semester-note-preview-title">
+                                  {latestNote?.fileName ?? "No notes saved yet"}
+                                </span>
+                                <span className="semester-note-meter-row">
+                                  <span>Quiz avg</span>
+                                  <span
+                                    className="semester-note-meter"
+                                    role="meter"
+                                    aria-label={`${course.code} average quiz score`}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-valuenow={quizScore}
+                                    aria-valuetext={
+                                      averageScore === null
+                                        ? "No quiz scores yet"
+                                        : `${quizScore}% average quiz score`
+                                    }
+                                  >
+                                    <span
+                                      style={{ width: `${quizScore}%` }}
+                                    />
+                                  </span>
+                                  <strong>
+                                    {averageScore === null
+                                      ? "—"
+                                      : `${quizScore}%`}
+                                  </strong>
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="semester-empty">
+                        <p>
+                          {courses.length
+                            ? "Open a course to see it in your recent activity."
+                            : "Add a course to start your course activity."}
+                        </p>
+                        <button
+                          className="text-button"
+                          onClick={() => setView("Courses")}
+                        >
+                          {courses.length ? "Browse courses" : "Add a course"}{" "}
+                          <ArrowUpRight size={14} />
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                </div>
+                <section
+                  className="panel focus-panel study-progress-panel"
+                  aria-label="Course study progress"
+                >
+                  <div className="focus-panel-top">
+                    <p className="eyebrow focus-eyebrow">
+                      <BarChart3 size={15} aria-hidden="true" />
+                      COURSE PROGRESS
+                    </p>
+                    <span className="focus-status">
+                      {courses.length} {courses.length === 1 ? "course" : "courses"}
+                    </span>
                   </div>
-                  {pending.length ? (
-                    <div className="task-list">
-                      {pending.slice(0, 5).map((task) => (
-                        <div className="task-row" key={task.id}>
-                          <button
-                            className="task-check"
-                            onClick={() => moveTask(task, "COMPLETED")}
-                            aria-label={`Complete ${task.title}`}
-                          >
-                            <Check size={14} />
-                          </button>
-                          <span className="task-row-title">
-                            {task.title}
-                            <small>
-                              {courses.find((item) => item.id === task.courseId)
-                                ?.code ?? "Personal"}
-                            </small>
-                          </span>
-                          <span
-                            className="priority-pill"
-                            data-priority={task.priority.toLowerCase()}
-                          >
-                            {task.priority.toLowerCase()}
-                          </span>
-                          <span className="task-date">
-                            {dateLabel(task.dueDate)}
-                          </span>
-                        </div>
-                      ))}
+                  <h2>Study progress</h2>
+                  <p className="focus-copy">
+                    Quiz averages and study time for each course.
+                  </p>
+                  {analyticsLoading ? (
+                    <div className="study-progress-state" role="status">
+                      <LoaderCircle className="spin" size={18} />
+                      Loading course progress...
                     </div>
+                  ) : analytics ? (
+                    courses.length ? (
+                      <div className="study-progress-list">
+                        {courses.map((course) => {
+                          const courseStats = analytics.courses.find(
+                            (item) => item.id === course.id,
+                          );
+                          const averageScore = courseStats?.averageScore ?? null;
+                          const score = averageScore === null
+                            ? 0
+                            : Math.max(0, Math.min(100, Math.round(averageScore)));
+                          const studyMinutes = courseStats?.studyMinutes ?? 0;
+                          const quizAttempts = courseStats?.quizAttempts ?? 0;
+
+                          return (
+                            <article
+                              className="study-progress-course"
+                              key={course.id}
+                            >
+                              <div className="study-progress-heading">
+                                <div>
+                                  <strong>{course.code}</strong>
+                                  <span title={course.title}>{course.title}</span>
+                                </div>
+                                <strong className="study-progress-score">
+                                  {averageScore === null ? "—" : `${score}%`}
+                                </strong>
+                              </div>
+                              <div
+                                className="study-progress-track"
+                                role="progressbar"
+                                aria-label={`${course.code} average quiz score`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={score}
+                                aria-valuetext={
+                                  averageScore === null
+                                    ? "No quiz scores yet"
+                                    : `${score}% average quiz score`
+                                }
+                              >
+                                <span style={{ width: `${score}%` }} />
+                              </div>
+                              <div className="study-progress-meta">
+                                <span>
+                                  {averageScore === null
+                                    ? "No quiz scores yet"
+                                    : `${quizAttempts} ${quizAttempts === 1 ? "quiz" : "quizzes"}`}
+                                </span>
+                                <span>
+                                  {studyMinutes} min studied
+                                </span>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="study-progress-state">
+                        Add a course to start tracking your progress.
+                      </div>
+                    )
                   ) : (
-                    <EmptyState
-                      title="Nothing due just yet"
-                      body="Add your next deadline and keep the week in view."
-                      action="Add a deadline"
-                      onClick={() => setTaskModal(true)}
-                    />
+                    <div className="study-progress-state">
+                      <span>Course progress couldn&apos;t be loaded.</span>
+                      <button
+                        className="text-button"
+                        type="button"
+                        onClick={() => void loadAnalytics()}
+                      >
+                        Try again
+                      </button>
+                    </div>
                   )}
                 </section>
-                <section className="panel focus-panel">
-                  <div className="focus-illustration">
-                    <div className="focus-lines">
-                      <span />
-                      <span />
-                      <span />
-                    </div>
-                    <Trophy className="focus-trophy" size={66} aria-hidden="true" />
-                  </div>
-                  <p className="eyebrow focus-eyebrow">
-                    <Trophy size={15} aria-hidden="true" />
-                    A SMALL WIN
-                  </p>
-                  <h2>Make 25 minutes count.</h2>
-                  <p className="muted">
-                    That&apos;s 25 minutes closer to your learning goal!
-                  </p>
-                  <CourseSelect
-                    courses={courses}
-                    value={courseId}
-                    onChange={setCourseId}
-                    label="CHOOSE"
-                  />
-                  <button
-                    className="button button-green focus-button"
-                    disabled={!courseId}
-                    onClick={logSession}
-                  >
-                    <Play size={15} fill="currentColor" />
-                    Log a study session
-                  </button>
-                </section>
               </div>
-              <section className="section-block">
-                <div className="panel-heading">
-                  <div>
-                    <p className="eyebrow">YOUR SEMESTER, ORGANIZED</p>
-                    <h2>Course spaces</h2>
-                  </div>
-                  <button
-                    className="text-button"
-                    onClick={() => setView("Courses")}
-                  >
-                    All courses <ArrowUpRight size={15} />
-                  </button>
-                </div>
-                <CourseGrid
-                  courses={courses.slice(0, 3)}
-                  onChoose={(id) => {
-                    setCourseId(id);
-                    setCourseDetailId(id);
-                    setView("Courses");
-                  }}
-                  onAdd={() => setCourseModal(true)}
-                  onDelete={(item) => void removeCourse(item)}
-                  deletingCourseId={deletingCourseId}
-                />
-              </section>
             </>
           )}
 
           {view === "Courses" && (
-            <section className="page-section">
+            <section className="page-section courses-page">
               <PageTitle
                 eyebrow={courseDetail ? courseDetail.code : "YOUR MATERIALS, TOGETHER"}
                 title={courseDetail ? courseDetail.title : "Course spaces"}
@@ -1802,12 +2349,6 @@ export default function Home() {
                 }
                 className={courseDetail ? undefined : "courses-hero"}
               >
-                {!courseDetail && (
-                  <div className="courses-hero-art" aria-hidden="true">
-                    <BookOpen className="courses-hero-book" size={124} />
-                    <GraduationCap className="courses-hero-cap" size={84} />
-                  </div>
-                )}
                 {courseDetail ? (
                   <button
                     className="button button-outline"
@@ -1913,6 +2454,7 @@ export default function Home() {
                 <CourseGrid
                   courses={courses}
                   onChoose={(id) => {
+                    void recordCourseAccess(id);
                     setCourseId(id);
                     setCourseDetailId(id);
                   }}
@@ -1925,63 +2467,134 @@ export default function Home() {
           )}
 
           {view === "Course Notes" && (
-            <section className="page-section">
+            <section className="page-section notes-page">
               <PageTitle
                 eyebrow="YOUR STUDY MATERIALS"
                 title="Course Notes"
                 body="Browse and open notes from all of your courses in one place."
+                className="notes-hero"
               >
-                <button
-                  className="button button-outline"
-                  type="button"
-                  onClick={() => openView("Courses")}
-                >
-                  <BookOpen size={16} />
-                  Browse courses
-                </button>
+                <div className="notes-hero-actions">
+                  <label className="notes-search">
+                    <span className="visually-hidden">Filter course notes</span>
+                    <Search size={16} aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={courseNotesSearch}
+                      onChange={(event) => setCourseNotesSearch(event.target.value)}
+                      placeholder="Filter notes..."
+                    />
+                    {courseNotesSearch && (
+                      <button
+                        type="button"
+                        aria-label="Clear note filter"
+                        onClick={() => setCourseNotesSearch("")}
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
+                  </label>
+                  <button
+                    className="button notes-add-button"
+                    type="button"
+                    onClick={() => {
+                      if (!courses.length) {
+                        openView("Courses");
+                        return;
+                      }
+                      setNoteUploadCourseId(courses[0].id);
+                      setNoteUploadFile(null);
+                      setNoteUploadOpen(true);
+                    }}
+                  >
+                    <Plus size={16} />
+                    Add note
+                  </button>
+                  <button
+                    className="button notes-browse-button"
+                    type="button"
+                    onClick={() => openView("Courses")}
+                  >
+                    <BookOpen size={16} />
+                    Browse courses
+                  </button>
+                </div>
               </PageTitle>
-              {coursesWithNotes.length ? (
+              {filteredCoursesWithNotes.length ? (
                 <div className="notes-course-list">
-                  {coursesWithNotes.map((course) => (
-                    <section className="panel notes-course" key={course.id}>
-                      <div className="panel-heading notes-course-heading">
-                        <div>
-                          <p className="eyebrow">{course.code}</p>
-                          <h2>{course.title}</h2>
-                        </div>
+                  {filteredCoursesWithNotes.map((course) => (
+                    <section className="notes-course" key={course.id}>
+                      <div className="notes-course-heading">
+                        <h2>
+                          <strong>{course.code}</strong>
+                          <span aria-hidden="true">—</span>
+                          {course.title}
+                        </h2>
                         <span className="notes-count">
                           {course.documents.length}{" "}
                           {course.documents.length === 1 ? "note" : "notes"}
                         </span>
                       </div>
-                      <div className="document-list">
-                        {course.documents.map((doc) => (
-                          <div className="document-row" key={doc.id}>
-                            <button
-                              className="document-open"
-                              type="button"
-                              disabled={readerLoading}
-                              onClick={() => void openDocument(doc, course.id)}
-                            >
-                              <span className="doc-icon">
-                                <FileText size={17} />
-                              </span>
-                              <span>
-                                <strong>{doc.fileName}</strong>
-                                <small>
-                                  {doc.characters
-                                    ? `${doc.characters.toLocaleString()} characters - `
-                                    : ""}
-                                  Added {dateLabel(doc.uploadedAt)}
-                                </small>
-                              </span>
-                              <ArrowUpRight size={16} className="doc-open" />
-                            </button>
-                          </div>
-                        ))}
+                      <div className="notes-document-list">
+                        {course.documents.map((doc) => {
+                          const extension = doc.fileName.includes(".")
+                            ? (doc.fileName.split(".").pop()?.toLowerCase() ?? "file")
+                            : "file";
+                          return (
+                            <div className="notes-document-row" key={doc.id}>
+                              <button
+                                className="notes-document-open"
+                                type="button"
+                                disabled={readerLoading}
+                                onClick={() => void openDocument(doc, course.id)}
+                              >
+                                <span className="notes-file-badge" data-format={extension}>
+                                  {extension.toUpperCase()}
+                                </span>
+                                <span className="notes-document-copy">
+                                  <strong>{doc.fileName}</strong>
+                                  <small>Added {dateLabel(doc.uploadedAt)}</small>
+                                </span>
+                                <span
+                                  className="notes-miniature"
+                                  data-format={extension}
+                                  aria-hidden="true"
+                                >
+                                  <span className="notes-miniature-copy">
+                                    <i />
+                                    <i />
+                                    <i />
+                                    <i />
+                                  </span>
+                                  <span className="notes-miniature-visual">
+                                    <i />
+                                    <i />
+                                    <i />
+                                    <i />
+                                  </span>
+                                </span>
+                                <span className="notes-document-arrow">
+                                  <ArrowUpRight size={17} />
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     </section>
                   ))}
+                </div>
+              ) : coursesWithNotes.length ? (
+                <div className="notes-empty-state">
+                  <h3>No matching notes found</h3>
+                  <p>Try a different title, course name, or course code.</p>
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => setCourseNotesSearch("")}
+                  >
+                    Clear filter
+                  </button>
                 </div>
               ) : (
                 <div className="course-empty notes-empty">
@@ -2006,11 +2619,12 @@ export default function Home() {
           )}
 
           {view === "Z-Chat" && (
-            <section className="page-section">
+            <section className="page-section zchat-page">
               <PageTitle
                 eyebrow="GENERAL AI CHAT"
                 title="Ask Z-Chat anything."
                 body="Ask general questions, or select a course and its study materials for source-based answers."
+                className="zchat-title-row"
               >
                 <CourseSelect
                   label="OPTIONAL COURSE CONTEXT"
@@ -2023,90 +2637,125 @@ export default function Home() {
                   }}
                 />
               </PageTitle>
-              <div className="chat-workspace">
+              {chatCourse && (
+                <section className="study-sources chat-study-sources" aria-label="Course study materials">
+                  <div className="study-sources-heading">
+                    <div className="chat-study-source-content">
+                      <span className="chat-study-source-icon"><BookOpen size={15} /></span>
+                      <div className="chat-study-source-details">
+                        <div className="chat-study-source-title">
+                          <strong>Course Study Materials</strong>
+                          <span>(Click to toggle source grounding)</span>
+                        </div>
+                        {chatCourse.documents.length ? (
+                          <div className="study-source-list">
+                            {chatCourse.documents.map((doc) => {
+                              const selected = effectiveChatDocumentIds.includes(doc.id);
+                              return (
+                                <label
+                                  className={`study-source-option ${selected ? "chat-source-active" : "chat-source-inactive"}`}
+                                  key={doc.id}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={selected}
+                                    disabled={selected && effectiveChatDocumentIds.length === 1}
+                                    onChange={(event) => {
+                                      const next = new Set(effectiveChatDocumentIds);
+                                      if (event.currentTarget.checked) next.add(doc.id);
+                                      else next.delete(doc.id);
+                                      setChatDocumentSelection({ courseId: chatCourse.id, documentIds: [...next] });
+                                    }}
+                                  />
+                                  <span>{doc.fileName}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="study-sources-empty">No study materials in this course yet. Upload files to use them as chat sources.</p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      className="chat-clear-course"
+                      type="button"
+                      onClick={() => {
+                        setChatCourseId("");
+                        setChatDocumentSelection(null);
+                        startNewChat();
+                      }}
+                    >
+                      Clear course
+                    </button>
+                  </div>
+                </section>
+              )}
+              <div className="chat-session-card">
                 <div className="chat-head">
-                  <span className="chat-status" />
-                  <span>{chatCourse ? `${chatCourse.code} - ${chatCourse.title}` : "General conversation"}</span>
+                  <div className="chat-context-label">
+                    <span className="chat-status" />
+                    <span className="chat-course-name">
+                      {chatCourse ? `${chatCourse.code}: ${chatCourse.title}` : "General conversation"}
+                    </span>
+                    {chatCourse && (
+                      <>
+                        <span className="chat-context-separator" aria-hidden="true">•</span>
+                        <strong className="chat-active-source-count">
+                          {effectiveChatDocumentIds.length} {effectiveChatDocumentIds.length === 1 ? "Source" : "Sources"} Active
+                        </strong>
+                      </>
+                    )}
+                  </div>
                   <span className="grounded-tag">
                     <Sparkles size={13} />
                     {chatCourse ? "COURSE MATERIALS" : "GROQ AI"}
                   </span>
                 </div>
-                {chatCourse && (
-                  <section className="study-sources chat-study-sources" aria-label="Course study materials">
-                    <div className="study-sources-heading">
-                      <div>
-                        <p className="eyebrow">ANSWER FROM</p>
-                        <strong>Choose study materials</strong>
-                      </div>
-                      {chatCourse.documents.length > 0 && (
-                        <button
-                          className="chat-study-select-all"
-                          type="button"
-                          onClick={() => setChatDocumentSelection(null)}
-                          disabled={effectiveChatDocumentIds.length === chatCourse.documents.length}
-                        >
-                          All
-                        </button>
-                      )}
-                    </div>
-                    {chatCourse.documents.length ? (
-                      <>
-                        <div className="study-source-list">
-                          {chatCourse.documents.map((doc) => {
-                            const selected = effectiveChatDocumentIds.includes(doc.id);
-                            return (
-                              <label className="study-source-option" key={doc.id}>
-                                <input
-                                  type="checkbox"
-                                  checked={selected}
-                                  disabled={selected && effectiveChatDocumentIds.length === 1}
-                                  onChange={(event) => {
-                                    const next = new Set(effectiveChatDocumentIds);
-                                    if (event.currentTarget.checked) next.add(doc.id);
-                                    else next.delete(doc.id);
-                                    setChatDocumentSelection({ courseId: chatCourse.id, documentIds: [...next] });
-                                  }}
-                                />
-                                <span>{doc.fileName}</span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                        <p className="study-sources-empty">
-                          {effectiveChatDocumentIds.length} of {chatCourse.documents.length} materials selected.
-                        </p>
-                      </>
-                    ) : (
-                      <p className="study-sources-empty">No study materials in this course yet. Upload files to use them as chat sources.</p>
-                    )}
-                  </section>
-                )}
                 <div className="chat-history-tools">
                   <span className="chat-saved-note">Chats are saved to your account.</span>
-                  <select
-                    className="chat-history-select"
-                    aria-label="Open a saved chat"
-                    value={chatSessionId ?? ""}
-                    disabled={chatHistoryLoading || chatSending}
-                    onChange={(event) => {
-                      const sessionId = Number(event.currentTarget.value);
-                      if (sessionId) void loadChatSession(sessionId);
-                    }}
-                  >
-                    <option value="">
-                      {chatHistoryLoading ? "Loading saved chats…" : chatSessions.length ? "Saved chats" : "No saved chats"}
-                    </option>
-                    {chatSessions.map((session) => (
-                      <option key={session.id} value={session.id}>
-                        {session.title}
+                  {chatCourse && effectiveChatDocumentIds.length > 0 && (
+                    <span className="chat-grounded-workspace">
+                      <BookOpen size={12} />
+                      Source-grounded study workspace
+                    </span>
+                  )}
+                  <div className="chat-history-actions">
+                    <select
+                      className="chat-history-select"
+                      aria-label="Open a saved chat"
+                      value={chatSessionId ?? ""}
+                      disabled={chatHistoryLoading || chatSending}
+                      onChange={(event) => {
+                        const sessionId = Number(event.currentTarget.value);
+                        if (sessionId) void loadChatSession(sessionId);
+                      }}
+                    >
+                      <option value="">
+                        {chatHistoryLoading
+                          ? "Loading saved chats…"
+                          : chatSessions.length
+                            ? `Saved chats (${chatSessions.length})`
+                            : "No saved chats"}
                       </option>
-                    ))}
-                  </select>
-                  <button className="button button-outline" disabled={chatSending || chatHistoryLoading} onClick={startNewChat}>
-                    <Plus size={14} /> New chat
-                  </button>
+                      {chatSessions.map((session) => (
+                        <option key={session.id} value={session.id}>
+                          {session.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="button button-outline"
+                      type="button"
+                      disabled={chatSending || chatHistoryLoading}
+                      onClick={startNewChat}
+                    >
+                      <Plus size={14} /> New chat
+                    </button>
+                  </div>
                 </div>
+              </div>
+              <div className="chat-workspace">
                 <div className="chat-transcript">
                   {!messages.length ? (
                     <div className="chat-empty">
@@ -2259,23 +2908,60 @@ export default function Home() {
           )}
 
           {view === "Z-Study" && (
-            <section className="page-section">
+            <section className="page-section zstudy-page">
               <PageTitle
                 eyebrow="TURN NOTES INTO PRACTICE"
                 title="Study, actively."
-                body="Build a focused review set from your course materials."
+                body="Turn your course materials into source-based flashcards, practice quizzes, and concise key takeaways."
+                className="zstudy-hero"
               >
-                <CourseSelect
-                  courses={courses}
-                  value={courseId}
-                  onChange={(value) => {
-                    setCourseId(value);
-                    setStudyDocumentSelection(null);
-                    setAsset(null);
-                  }}
-                />
+                <div className="zstudy-hero-tools">
+                  <CourseSelect
+                    label="ACTIVE COURSE SPACE"
+                    courses={courses}
+                    value={courseId}
+                    onChange={(value) => {
+                      setCourseId(value);
+                      setStudyDocumentSelection(null);
+                      setAsset(null);
+                    }}
+                  />
+                  {course && (
+                    <div className="zstudy-mastery-card">
+                      <div
+                        className="zstudy-mastery-ring"
+                        role="img"
+                        aria-label={
+                          courseQuizAverage === null
+                            ? "No quiz average yet"
+                            : `${courseQuizPercent}% quiz average`
+                        }
+                      >
+                        <svg viewBox="0 0 48 48" aria-hidden="true">
+                          <circle className="zstudy-ring-track" cx="24" cy="24" r="19" />
+                          <circle
+                            className="zstudy-ring-value"
+                            cx="24"
+                            cy="24"
+                            r="19"
+                            strokeDasharray="119.38"
+                            strokeDashoffset={119.38 * (1 - courseQuizPercent / 100)}
+                          />
+                        </svg>
+                        <span>{courseQuizAverage === null ? "—" : `${courseQuizPercent}%`}</span>
+                      </div>
+                      <div className="zstudy-mastery-copy">
+                        <span>QUIZ AVERAGE</span>
+                        <strong>
+                          {courseQuizAverage === null ? "No score yet" : `${course.quizCount} ${course.quizCount === 1 ? "quiz" : "quizzes"}`}
+                        </strong>
+                        <small>{course.documents.length} source {course.documents.length === 1 ? "file" : "files"}</small>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </PageTitle>
-              <div className="study-layout">
+              <div className="study-layout zstudy-workbench">
                 <div className="study-options">
                   <div
                     className="mode-tabs"
@@ -2329,74 +3015,114 @@ export default function Home() {
                       </div>
                     </div>
                     {course?.documents.length ? (
-                      <div className="study-source-list">
-                        {course.documents.map((doc) => (
-                          <label className="study-source-option" key={doc.id}>
-                            <input
-                              type="checkbox"
-                              checked={selectedStudyDocumentIds.includes(doc.id)}
-                              onChange={(event) => {
-                                const next = new Set(selectedStudyDocumentIds);
-                                if (event.currentTarget.checked) next.add(doc.id);
-                                else next.delete(doc.id);
-                                setStudyDocumentSelection({ courseId: course.id, documentIds: [...next] });
-                                setAsset(null);
-                              }}
-                            />
-                            <span>{doc.fileName}</span>
-                          </label>
-                        ))}
-                      </div>
+                      <>
+                        <div className="zstudy-source-upload-row">
+                          <span>{selectedStudyDocumentIds.length} of {course.documents.length} selected</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNoteUploadCourseId(course.id);
+                              setNoteUploadFile(null);
+                              setNoteUploadOpen(true);
+                            }}
+                          >
+                            <Plus size={13} />
+                            Upload new note
+                          </button>
+                        </div>
+                        <div className="study-source-list">
+                          {course.documents.map((doc) => (
+                            <label
+                              className={`study-source-option zstudy-source-option ${selectedStudyDocumentIds.includes(doc.id) ? "source-selected" : ""}`}
+                              key={doc.id}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedStudyDocumentIds.includes(doc.id)}
+                                onChange={(event) => {
+                                  const next = new Set(selectedStudyDocumentIds);
+                                  if (event.currentTarget.checked) next.add(doc.id);
+                                  else next.delete(doc.id);
+                                  setStudyDocumentSelection({ courseId: course.id, documentIds: [...next] });
+                                  setAsset(null);
+                                }}
+                              />
+                              <span className="zstudy-source-file-icon"><FileText size={17} /></span>
+                              <span className="zstudy-source-copy">
+                                <strong>{doc.fileName}</strong>
+                                <small>{doc.fileName.split(".").pop()?.toUpperCase() || "FILE"} · Course material</small>
+                              </span>
+                              {selectedStudyDocumentIds.includes(doc.id) && <Check size={16} className="zstudy-source-selected" />}
+                            </label>
+                          ))}
+                        </div>
+                      </>
                     ) : (
-                      <p className="study-sources-empty">Upload notes to choose study sources.</p>
+                      <div className="zstudy-no-sources">
+                        <p className="study-sources-empty">Upload notes to choose study sources.</p>
+                        {course && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNoteUploadCourseId(course.id);
+                              setNoteUploadFile(null);
+                              setNoteUploadOpen(true);
+                            }}
+                          >
+                            <Plus size={14} /> Upload a note
+                          </button>
+                        )}
+                      </div>
                     )}
                     {!selectedStudyDocumentIds.length && course?.documents.length ? (
                       <p className="study-sources-empty">Select at least one file to generate study material.</p>
                     ) : null}
                   </section>
-                  <div className="study-prompt">
-                    <span className="study-spark">
-                      <Sparkles size={20} />
-                    </span>
-                    <p className="eyebrow">SOURCE-BASED REVIEW</p>
-                    <h2>
-                      {studyMode === "flashcards"
-                        ? "Recall the important bits."
-                        : studyMode === "quiz"
-                          ? "Check what has stuck."
-                          : "See the big picture."}
-                    </h2>
-                    <p className="muted">
-                      {studyMode === "flashcards"
-                        ? "Turn key passages into a set of quick prompts and answers."
-                        : studyMode === "quiz"
-                          ? "Test yourself with review questions drawn from your notes."
-                          : "Pull the central ideas into a concise review sheet."}
-                    </p>
-                    <button
-                      className="button button-dark generate-button"
-                      onClick={generate}
-                      disabled={busy || !course?.documents.length || !selectedStudyDocumentIds.length}
-                    >
-                      {busy ? (
-                        <LoaderCircle className="spin" size={17} />
-                      ) : (
-                        <Sparkles size={16} />
+                  <div className="zstudy-generation">
+                    <div className="study-prompt">
+                      <span className="study-spark">
+                        <Sparkles size={20} />
+                      </span>
+                      <p className="eyebrow">SOURCE-BASED REVIEW</p>
+                      <h2>
+                        {studyMode === "flashcards"
+                          ? "Recall the important bits."
+                          : studyMode === "quiz"
+                            ? "Check what has stuck."
+                            : "See the big picture."}
+                      </h2>
+                      <p className="muted">
+                        {studyMode === "flashcards"
+                          ? "Turn key passages into a set of quick prompts and answers."
+                          : studyMode === "quiz"
+                            ? "Test yourself with review questions drawn from your notes."
+                            : "Pull the central ideas into a concise review sheet."}
+                      </p>
+                      <button
+                        className="button button-dark generate-button"
+                        onClick={generate}
+                        disabled={busy || !course?.documents.length || !selectedStudyDocumentIds.length}
+                      >
+                        {busy ? (
+                          <LoaderCircle className="spin" size={17} />
+                        ) : (
+                          <Sparkles size={16} />
+                        )}
+                        {studyMode === "flashcards"
+                          ? "Make flashcards"
+                          : studyMode === "quiz"
+                            ? "Build practice quiz"
+                            : "Create key takeaways"}
+                      </button>
+                      {!course?.documents.length && (
+                        <small className="under-button">
+                          Add notes to this course first.
+                        </small>
                       )}
-                      {studyMode === "flashcards"
-                        ? "Make flashcards"
-                        : studyMode === "quiz"
-                          ? "Build practice quiz"
-                          : "Create key takeaways"}
-                    </button>
-                    {!course?.documents.length && (
-                      <small className="under-button">
-                        Add notes to this course first.
-                      </small>
-                    )}
+                    </div>
                   </div>
                 </div>
-                <div className="asset-area">
+                <div className="asset-area zstudy-asset-area">
                   {asset ? (
                     <StudyResult asset={asset} mode={studyMode} />
                   ) : (
@@ -2409,8 +3135,7 @@ export default function Home() {
                       <p className="eyebrow">YOUR STUDY SET WILL APPEAR HERE</p>
                       <h3>Practice beats rereading.</h3>
                       <p className=" muted">
-                        Create a set from your notes, then work through it at
-                        your own pace.
+                        Create a set from {course ? <><strong>{course.code}</strong> notes</> : "your course notes"}, then work through flashcards, quizzes, and key takeaways at your own pace.
                       </p>
                     </div>
                   )}
@@ -2420,11 +3145,12 @@ export default function Home() {
           )}
 
           {view === "Planner" && (
-            <section className="page-section">
+            <section className="page-section planner-page">
               <PageTitle
                 eyebrow="ONE THING AT A TIME"
                 title="Your planner"
                 body="A clear view of the next steps across your courses."
+                className="planner-title"
               >
                 <div className="planner-header-actions">
                   <button
@@ -2471,109 +3197,304 @@ export default function Home() {
                   </button>
                 </div>
               </PageTitle>
-              <div className="planner-board">
-                {(
-                  [
-                    ["TODO", "To do"],
-                    ["IN_PROGRESS", "In progress"],
-                    ["COMPLETED", "Done"],
-                  ] as const
-                ).map(([status, label]) => (
-                  <section
-                    className="planner-column"
-                    key={status}
-                    onDragOver={(event) => event.preventDefault()}
-                    onDrop={(event) => {
-                      event.preventDefault();
-                      const draggedTask = tasks.find((task) => task.id === draggedTaskId);
-                      if (draggedTask) void moveTask(draggedTask, status);
-                      setDraggedTaskId(null);
-                    }}
+              <div className="planner-filter-bar">
+                <div className="planner-course-filters" role="group" aria-label="Filter deadlines by course">
+                  <button
+                    className={plannerCourseFilter === "all" ? "planner-course-filter active" : "planner-course-filter"}
+                    type="button"
+                    aria-pressed={plannerCourseFilter === "all"}
+                    onClick={() => setPlannerCourseFilter("all")}
                   >
-                    <div className="column-heading">
-                      <span>{label}</span>
-                      <span>
-                        {tasks.filter((task) => task.status === status).length}
-                      </span>
-                    </div>
-                    {tasks
-                      .filter((task) => task.status === status)
-                      .map((task) => (
-                        <article
-                          className="planner-task"
-                          key={task.id}
-                          draggable={status !== "COMPLETED"}
-                          onDragStart={() => setDraggedTaskId(task.id)}
-                          onDragEnd={() => setDraggedTaskId(null)}
-                        >
-                          <div
-                            className="task-priority"
-                            data-priority={task.priority.toLowerCase()}
-                          />
-                          <p>{task.title}</p>
-                          <div className="planner-task-meta">
-                            <span>
-                              {courses.find((item) => item.id === task.courseId)
-                                ?.code ?? "Personal"}
-                            </span>
-                            <span>
-                              <CalendarDays size={13} />
-                              {dateLabel(task.dueDate)}
-                            </span>
-                          </div>
-                          <div className="task-actions">
-                            {status !== "TODO" && (
-                              <button onClick={() => moveTask(task, "TODO")}>
-                                <ArrowDownLeft size={14} />
-                                To do
-                              </button>
-                            )}
-                            {status === "TODO" && (
-                              <button
-                                onClick={() => moveTask(task, "IN_PROGRESS")}
-                              >
-                                Start <ArrowUpRight size={14} />
-                              </button>
-                            )}
-                            {status !== "COMPLETED" && (
-                              <button
-                                type="button"
-                                onClick={() => moveTask(task, "COMPLETED")}
-                              >
-                                <Check size={14} />
-                                Done
-                              </button>
-                            )}
-                            <button
-                              className="task-delete-button"
-                              type="button"
-                              disabled={
-                                deletingTaskId !== null ||
-                                deletingPlanCourseId !== null
-                              }
-                              onClick={() => void removeTask(task)}
-                              aria-label={`Remove ${task.title} from planner`}
-                              title="Remove from planner"
-                            >
-                              {deletingTaskId === task.id ? (
-                                <LoaderCircle className="spin" size={14} />
-                              ) : (
-                                <Trash2 size={14} />
-                              )}
-                            </button>
-                          </div>
-                        </article>
-                      ))}
-                  </section>
-                ))}
+                    All courses <span>({tasks.length})</span>
+                  </button>
+                  {courses.map((item) => {
+                    const count = tasks.filter((task) => task.courseId === item.id).length;
+                    const active = plannerCourseFilter === item.id;
+                    return (
+                      <button
+                        className={active ? "planner-course-filter active" : "planner-course-filter"}
+                        type="button"
+                        aria-pressed={active}
+                        key={item.id}
+                        onClick={() => setPlannerCourseFilter(item.id)}
+                      >
+                        {item.code} <span>({count})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="planner-filter-controls">
+                  <label className="planner-search">
+                    <Search size={15} aria-hidden="true" />
+                    <span className="visually-hidden">Search deadlines, courses, or dates</span>
+                    <input
+                      type="search"
+                      value={plannerSearch}
+                      placeholder="Search tasks or dates..."
+                      onChange={(event) => setPlannerSearch(event.target.value)}
+                    />
+                    {plannerSearch && (
+                      <button
+                        type="button"
+                        aria-label="Clear deadline search"
+                        onClick={() => setPlannerSearch("")}
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </label>
+                  <div className="planner-view-toggle" role="group" aria-label="Planner view">
+                    <button
+                      className={plannerLayout === "board" ? "active" : ""}
+                      type="button"
+                      aria-pressed={plannerLayout === "board"}
+                      onClick={() => setPlannerLayout("board")}
+                    >
+                      Board
+                    </button>
+                    <button
+                      className={plannerLayout === "timeline" ? "active" : ""}
+                      type="button"
+                      aria-pressed={plannerLayout === "timeline"}
+                      onClick={() => setPlannerLayout("timeline")}
+                    >
+                      Timeline
+                    </button>
+                  </div>
+                  <button
+                    className={`planner-sync-button planner-sync-${plannerSyncState}`}
+                    type="button"
+                    disabled={plannerSyncState === "checking"}
+                    onClick={() => void checkPlannerSync()}
+                  >
+                    {plannerSyncState === "checking" ? (
+                      <LoaderCircle className="spin" size={14} />
+                    ) : plannerSyncState === "online" ? (
+                      <Check size={14} />
+                    ) : plannerSyncState === "offline" ? (
+                      <X size={14} />
+                    ) : (
+                      <Clock3 size={14} />
+                    )}
+                    Sync status
+                  </button>
+                </div>
               </div>
-              {!tasks.length && (
+              {plannerSyncMessage && (
+                <p
+                  className={`planner-sync-message planner-sync-message-${plannerSyncState}`}
+                  role="status"
+                >
+                  {plannerSyncMessage}
+                </p>
+              )}
+              {filteredPlannerTasks.length ? plannerLayout === "board" ? (
+                <div className="planner-board">
+                  {(
+                    [
+                      ["TODO", "To do"],
+                      ["IN_PROGRESS", "In progress"],
+                      ["COMPLETED", "Done"],
+                    ] as const
+                  ).map(([status, label]) => {
+                    const columnTasks = filteredPlannerTasks.filter((task) => task.status === status);
+                    return (
+                      <section
+                        className={`planner-column${plannerDropTarget === status ? " lane-drop-active" : ""}`}
+                        key={status}
+                        onDragOver={(event) => {
+                          event.preventDefault();
+                          setPlannerDropTarget(status);
+                        }}
+                        onDrop={(event) => {
+                          event.preventDefault();
+                          const draggedTask = tasks.find((task) => task.id === draggedTaskId);
+                          if (draggedTask) void moveTask(draggedTask, status);
+                          setDraggedTaskId(null);
+                          setPlannerDropTarget(null);
+                        }}
+                      >
+                        <div className="column-heading">
+                          <span>{label}</span>
+                          <span>{columnTasks.length}</span>
+                        </div>
+                        {columnTasks.length ? columnTasks.map((task) => (
+                          <article
+                            className="planner-task"
+                            key={task.id}
+                            draggable={status !== "COMPLETED"}
+                            onDragStart={() => setDraggedTaskId(task.id)}
+                            onDragEnd={() => {
+                              setDraggedTaskId(null);
+                              setPlannerDropTarget(null);
+                            }}
+                          >
+                            <span
+                              className={`planner-task-accent priority-${task.priority.toLowerCase()}`}
+                              aria-hidden="true"
+                            />
+                            <div className="planner-task-top">
+                              <span className="planner-task-course">
+                                {courses.find((item) => item.id === task.courseId)?.code ?? "Personal"}
+                              </span>
+                              <time className="planner-task-date" dateTime={task.dueDate}>
+                                <CalendarDays size={13} />
+                                {dateLabel(task.dueDate)}
+                              </time>
+                            </div>
+                            <h3 className={status === "COMPLETED" ? "planner-task-title completed" : "planner-task-title"}>
+                              {task.title}
+                            </h3>
+                            <div className="task-actions">
+                              {status !== "TODO" && (
+                                <button type="button" onClick={() => void moveTask(task, "TODO")}>
+                                  <ArrowDownLeft size={14} />
+                                  To do
+                                </button>
+                              )}
+                              {status === "TODO" && (
+                                <button type="button" onClick={() => void moveTask(task, "IN_PROGRESS")}>
+                                  Start <ArrowUpRight size={14} />
+                                </button>
+                              )}
+                              {status !== "COMPLETED" && (
+                                <button type="button" onClick={() => void moveTask(task, "COMPLETED")}>
+                                  <Check size={14} />
+                                  Done
+                                </button>
+                              )}
+                              {task.courseId !== null && (
+                                <button
+                                  className="planner-study-button"
+                                  type="button"
+                                  onClick={() => {
+                                    setCourseId(task.courseId ?? "");
+                                    setAsset(null);
+                                    openView("Z-Study");
+                                  }}
+                                >
+                                  Study <ArrowUpRight size={13} />
+                                </button>
+                              )}
+                              <button
+                                className="task-delete-button"
+                                type="button"
+                                disabled={deletingTaskId !== null || deletingPlanCourseId !== null}
+                                onClick={() => void removeTask(task)}
+                                aria-label={`Remove ${task.title} from planner`}
+                                title="Remove from planner"
+                              >
+                                {deletingTaskId === task.id ? (
+                                  <LoaderCircle className="spin" size={14} />
+                                ) : (
+                                  <Trash2 size={14} />
+                                )}
+                              </button>
+                            </div>
+                          </article>
+                        )) : (
+                          <p className="planner-column-empty">Drop a task here or add a new deadline.</p>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
+              ) : (
+                <section className="planner-timeline">
+                  {(
+                    [
+                      ["TODO", "Upcoming · To do"],
+                      ["IN_PROGRESS", "In progress"],
+                      ["COMPLETED", "Completed · Done"],
+                    ] as const
+                  ).map(([status, label]) => {
+                    const groupTasks = filteredPlannerTasks
+                      .filter((task) => task.status === status)
+                      .sort((left, right) => Date.parse(left.dueDate) - Date.parse(right.dueDate));
+                    if (!groupTasks.length) return null;
+                    return (
+                      <section className="planner-timeline-group" key={status}>
+                        <div className="planner-timeline-group-heading">
+                          <h2>{label}</h2>
+                          <span>{groupTasks.length}</span>
+                        </div>
+                        <div className="planner-timeline-list">
+                          {groupTasks.map((task) => {
+                            const taskCourse = courses.find((item) => item.id === task.courseId);
+                            return (
+                              <article className="planner-timeline-item" key={task.id}>
+                                <div className={`planner-timeline-priority priority-${task.priority.toLowerCase()}`} />
+                                <div className="planner-timeline-main">
+                                  <div className="planner-timeline-task-heading">
+                                    <h3 className={task.status === "COMPLETED" ? "completed" : ""}>
+                                      {task.title}
+                                    </h3>
+                                  </div>
+                                  <div className="planner-timeline-meta">
+                                    <span>{taskCourse?.code ?? "Personal"}</span>
+                                    <span>
+                                      Due <time dateTime={task.dueDate}>{dateLabel(task.dueDate)}</time>
+                                    </span>
+                                    <span className={`planner-priority-label priority-text-${task.priority.toLowerCase()}`}>
+                                      {task.priority.toLowerCase()} priority
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="planner-timeline-actions">
+                                  {task.courseId !== null && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setCourseId(task.courseId ?? "");
+                                        setAsset(null);
+                                        openView("Z-Study");
+                                      }}
+                                    >
+                                      Study in Z-Study <ArrowUpRight size={13} />
+                                    </button>
+                                  )}
+                                  {task.status !== "COMPLETED" ? (
+                                    <button type="button" onClick={() => void moveTask(task, "COMPLETED")}>
+                                      <Check size={14} /> Done
+                                    </button>
+                                  ) : (
+                                    <button type="button" onClick={() => void moveTask(task, "TODO")}>
+                                      <ArrowDownLeft size={14} /> Reopen
+                                    </button>
+                                  )}
+                                  <button
+                                    className="planner-timeline-delete"
+                                    type="button"
+                                    disabled={deletingTaskId !== null || deletingPlanCourseId !== null}
+                                    onClick={() => void removeTask(task)}
+                                    aria-label={`Remove ${task.title} from planner`}
+                                    title="Remove deadline"
+                                  >
+                                    {deletingTaskId === task.id ? <LoaderCircle className="spin" size={14} /> : <Trash2 size={14} />}
+                                  </button>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </section>
+              ) : (
                 <div className="planner-empty">
                   <EmptyState
-                    title="Your planner is clear"
-                    body="Add an assignment or exam date to start building your week."
-                    action="Add a deadline"
-                    onClick={() => setTaskModal(true)}
+                    title={tasks.length ? "No deadlines match your filters" : "Your planner is clear"}
+                    body={tasks.length ? "Try another course or search term, or clear the current filters." : "Add an assignment or exam date to start building your week."}
+                    action={tasks.length ? "Clear filters" : "Add a deadline"}
+                    onClick={() => {
+                      if (tasks.length) {
+                        setPlannerCourseFilter("all");
+                        setPlannerSearch("");
+                      } else {
+                        setTaskModal(true);
+                      }
+                    }}
                   />
                 </div>
               )}
@@ -2581,46 +3502,191 @@ export default function Home() {
           )}
 
           {view === "Progress" && (
-            <section className="page-section">
+            <section className="page-section progress-page">
               <PageTitle
-                eyebrow="NOTICE THE WORK ADDING UP"
+                eyebrow="YOUR LEARNING SNAPSHOT"
                 title="Your progress"
-                body="A steady view of your study time and quiz results."
+                body="A clear record of your study time and course activity."
+                className="progress-page-title"
               >
-                <button className="button button-outline" onClick={() => void loadAnalytics()}>
-                  <BarChart3 size={15} /> Refresh
-                </button>
+                <div className="progress-title-actions">
+                  <button
+                    className="button button-outline progress-refresh-button"
+                    type="button"
+                    onClick={() => void loadAnalytics()}
+                    disabled={analyticsLoading}
+                  >
+                    {analyticsLoading ? (
+                      <LoaderCircle className="spin" size={15} />
+                    ) : (
+                      <BarChart3 size={15} />
+                    )}
+                    Refresh
+                  </button>
+                  <button
+                    className="button button-dark progress-session-button"
+                    type="button"
+                    onClick={() => void logSession()}
+                    disabled={!courseId}
+                    title={courseId ? "Log 25 minutes for the selected course" : "Add a course before logging study time"}
+                  >
+                    <Plus size={16} />
+                    Log study time
+                  </button>
+                </div>
               </PageTitle>
-              <section className="stats-grid progress-stats">
-                <Stat label="STUDY STREAK" value={`${analytics?.streakDays ?? 0} days`} note="active consecutive days" className="stat-green" icon={<Sparkles size={17} />} />
-                <Stat label="STUDY THIS WEEK" value={`${Math.floor((analytics?.studyMinutesWeek ?? 0) / 60)}h ${(analytics?.studyMinutesWeek ?? 0) % 60}m`} note="from logged sessions" className="stat-peach" icon={<Clock3 size={17} />} />
-                <Stat label="QUIZ AVERAGE" value={averageScore === null ? "-" : `${averageScore}%`} note={`${scoredCourses.reduce((sum, item) => sum + item.quizAttempts, 0)} scored attempts`} className="stat-lilac" icon={<CheckCheck size={17} />} />
+
+              <section className="progress-kpi-strip" aria-label="Progress summary">
+                <article className="progress-kpi">
+                  <span className="progress-kpi-label">
+                    <span className="progress-kpi-dot progress-kpi-dot-blue" />
+                    Study streak
+                  </span>
+                  <strong>{analytics?.streakDays ?? 0} days</strong>
+                  <small>{analytics?.streakDays ? "Active consecutive study days" : "Log a session to begin"}</small>
+                </article>
+                <article className="progress-kpi">
+                  <span className="progress-kpi-label">
+                    <span className="progress-kpi-dot progress-kpi-dot-amber" />
+                    Study this week
+                  </span>
+                  <strong>{Math.floor(progressStudyMinutes / 60)}h {progressStudyMinutes % 60}m</strong>
+                  <small>From logged study sessions</small>
+                </article>
+                <article className="progress-kpi">
+                  <span className="progress-kpi-label">
+                    <span className="progress-kpi-dot progress-kpi-dot-green" />
+                    Quiz average
+                  </span>
+                  <strong>{averageScore === null ? "—" : `${averageScore}%`}</strong>
+                  <small>
+                    {totalQuizAttempts
+                      ? `From ${totalQuizAttempts} scored ${totalQuizAttempts === 1 ? "attempt" : "attempts"}`
+                      : "No quiz attempts yet"}
+                  </small>
+                </article>
               </section>
-              <div className="analytics-grid">
-                <section className="panel analytics-panel">
-                  <div className="panel-heading"><div><p className="eyebrow">LAST SEVEN DAYS</p><h2>Study rhythm</h2></div><span className="chart-total">{analytics?.studyMinutesTotal ?? 0} min total</span></div>
-                  <div className="study-chart" role="img" aria-label="Study minutes logged for the last seven days">
-                    {(analytics?.dailyStudy ?? []).map((day) => (
-                      <div className="chart-day" key={day.date}>
-                        <div className="chart-track"><span title={`${day.minutes} minutes`} style={{ height: `${day.minutes ? Math.max(8, Math.min(100, day.minutes / Math.max(1, ...(analytics?.dailyStudy.map((item) => item.minutes) ?? [1])) * 100)) : 0}%` }} /></div>
-                        <strong>{day.minutes}</strong>
-                        <small>{new Date(`${day.date}T12:00:00`).toLocaleDateString("en-US", { weekday: "short" })}</small>
-                      </div>
-                    ))}
+
+              <div className="progress-detail-grid">
+                <section className="progress-rhythm">
+                  <div className="progress-section-heading">
+                    <div>
+                      <span>Last seven days</span>
+                      <h2>Study rhythm</h2>
+                    </div>
+                    <span>{progressStudyMinutes} min total</span>
                   </div>
+                  {analytics?.dailyStudy.length ? (
+                    <div className="progress-week-bars" role="img" aria-label="Study minutes logged for the last seven days">
+                      {analytics.dailyStudy.map((day) => {
+                        const weekday = new Date(`${day.date}T12:00:00`).toLocaleDateString("en-US", {
+                          weekday: "short",
+                        });
+                        const barHeight = day.minutes
+                          ? Math.max(8, (day.minutes / progressChartMax) * 100)
+                          : 6;
+                        return (
+                          <div className="progress-day" key={day.date} title={`${weekday}: ${day.minutes} minutes`}>
+                            <strong>{day.minutes}</strong>
+                            <span className="progress-bar-track">
+                              <span
+                                className={day.minutes ? "progress-bar-fill" : "progress-bar-fill is-empty"}
+                                style={{ height: `${barHeight}%` }}
+                              />
+                            </span>
+                            <small>{weekday}</small>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="progress-card-empty" role="status">
+                      {analyticsLoading ? "Loading study activity..." : "Study time logged during the last seven days will appear here."}
+                    </p>
+                  )}
+                  <p className="progress-rhythm-note">Daily totals are based on your recorded study sessions.</p>
                 </section>
-                <section className="panel analytics-panel">
-                  <div className="panel-heading"><div><p className="eyebrow">BY COURSE</p><h2>Mastery signals</h2></div></div>
-                  <div className="mastery-list">
-                    {(analytics?.courses ?? []).map((item) => (
-                      <article className="mastery-row" key={item.id}>
-                        <div><strong>{item.code}</strong><span>{item.title}</span></div>
-                        <div className="mastery-meter"><span style={{ width: `${item.averageScore ?? 0}%` }} /></div>
-                        <strong className="mastery-score">{item.averageScore === null ? "-" : `${Math.round(item.averageScore)}%`}</strong>
-                        <small>{item.quizAttempts} quizzes · {item.studyMinutes} study min</small>
-                      </article>
-                    ))}
-                    {!analytics?.courses.length && <p className="muted analytics-empty">Add a course to start tracking study activity.</p>}
+
+                <section className="progress-mastery">
+                  <div className="progress-section-heading">
+                    <div>
+                      <span>By course</span>
+                      <h2>Mastery signals</h2>
+                    </div>
+                    <span>Quiz averages and study time</span>
+                  </div>
+                  <div className="progress-course-list">
+                    {analytics?.courses.map((item) => {
+                      const courseInfo = courses.find((candidate) => candidate.id === item.id);
+                      const hasNotes = Boolean(courseInfo?.documents.length);
+                      const score = item.averageScore === null
+                        ? 0
+                        : Math.max(0, Math.min(100, Math.round(item.averageScore)));
+                      return (
+                        <article className="progress-course-row" key={item.id}>
+                          <div className="progress-course-main">
+                            <div className="progress-course-heading">
+                              <div>
+                                <strong>{item.code}</strong>
+                                <span title={item.title}>{item.title}</span>
+                              </div>
+                            </div>
+                            <div className="progress-course-scoreline">
+                              <div
+                                className="progress-course-meter"
+                                role="progressbar"
+                                aria-label={`${item.code} average quiz score`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={score}
+                                aria-valuetext={item.averageScore === null ? "No quiz scores yet" : `${score}%`}
+                              >
+                                <span style={{ width: `${score}%` }} />
+                              </div>
+                              <strong className="progress-course-score">
+                                {item.averageScore === null ? "—" : `${score}%`}
+                              </strong>
+                              <small>{item.studyMinutes}m</small>
+                            </div>
+                            <small>
+                              {item.averageScore === null
+                                ? "No quiz scores yet"
+                                : `${item.quizAttempts} ${item.quizAttempts === 1 ? "quiz" : "quizzes"}`}
+                            </small>
+                          </div>
+                          <button
+                            className="progress-practice-button"
+                            type="button"
+                            onClick={() => {
+                              setCourseId(item.id);
+                              if (hasNotes) {
+                                setAsset(null);
+                                openView("Z-Study");
+                              } else {
+                                openView("Course Notes");
+                              }
+                            }}
+                            title={hasNotes ? "Practice with this course's notes" : "Add course notes"}
+                          >
+                            {hasNotes ? "Practice" : "Add notes"}
+                            <ArrowUpRight size={14} />
+                          </button>
+                        </article>
+                      );
+                    })}
+                    {analyticsLoading && !analytics && (
+                      <p className="progress-card-empty" role="status">Loading course progress...</p>
+                    )}
+                    {!analyticsLoading && analytics && analytics.courses.length === 0 && (
+                      <p className="progress-card-empty">
+                        Add a course to start tracking your study activity.
+                      </p>
+                    )}
+                    {!analyticsLoading && !analytics && (
+                      <p className="progress-card-empty">
+                        Progress data could not be loaded. Use Refresh to try again.
+                      </p>
+                    )}
                   </div>
                 </section>
               </div>
@@ -2736,6 +3802,63 @@ export default function Home() {
           </form>
         </Modal>
       )}
+      {noteUploadOpen && (
+        <Modal
+          title="Add course note"
+          close={() => {
+            if (!busy) {
+              setNoteUploadOpen(false);
+              setNoteUploadFile(null);
+            }
+          }}
+        >
+          <form
+            className="stack-form notes-upload-form"
+            onSubmit={(event) => void uploadNoteFromNotes(event)}
+          >
+            <label>
+              Course
+              <select
+                required
+                value={noteUploadCourseId}
+                onChange={(event) =>
+                  setNoteUploadCourseId(Number(event.target.value) || "")
+                }
+              >
+                {courses.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {item.code} — {item.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Note file
+              <input
+                required
+                type="file"
+                accept={DOCUMENT_FILE_ACCEPT}
+                disabled={busy}
+                onChange={(event) =>
+                  setNoteUploadFile(event.currentTarget.files?.[0] ?? null)
+                }
+              />
+            </label>
+            <button
+              className="button button-green modal-submit"
+              type="submit"
+              disabled={busy || !noteUploadCourseId || !noteUploadFile}
+            >
+              {busy ? (
+                <LoaderCircle className="spin" size={16} />
+              ) : (
+                <Upload size={16} />
+              )}
+              Upload note
+            </button>
+          </form>
+        </Modal>
+      )}
       {taskModal && (
         <Modal title="Add a deadline" close={() => setTaskModal(false)}>
           <form className="stack-form" onSubmit={addTask}>
@@ -2825,16 +3948,18 @@ function Stat({
 }) {
   const content = (
     <>
+      <div className="stat-content">
+        <div className="stat-top">
+          <span className="stat-dot" aria-hidden="true" />
+          {label}
+        </div>
+        <div className="stat-value-row">
+          <strong>{value}</strong>
+          <small>{note}</small>
+        </div>
+      </div>
       <span className="stat-icon" aria-hidden="true">
         {icon}
-      </span>
-      <div className="stat-content">
-        <div className="stat-top">{label}</div>
-        <strong>{value}</strong>
-        <small>{note}</small>
-      </div>
-      <span className="stat-arrow" aria-hidden="true">
-        <ArrowRight size={16} />
       </span>
     </>
   );
@@ -2935,6 +4060,133 @@ function EmptyState({
     </div>
   );
 }
+function CourseArtwork({
+  courseId,
+  seed,
+  variant,
+}: {
+  courseId: number;
+  seed: string;
+  variant: number;
+}) {
+  const seedHash = [...seed].reduce(
+    (hash, character) =>
+      Math.imul(hash ^ character.charCodeAt(0), 16777619) >>> 0,
+    2166136261,
+  );
+  const randomAt = (index: number) => {
+    const mixed = Math.imul(
+      (seedHash + Math.imul(index + 1, 0x9e3779b9)) >>> 0,
+      0x85ebca6b,
+    );
+    const shuffled = Math.imul(mixed ^ (mixed >>> 13), 0xc2b2ae35);
+    return ((shuffled ^ (shuffled >>> 16)) >>> 0) / 4294967296;
+  };
+  const nodes = Array.from({ length: 14 }, (_, index) => ({
+    x: 150 + randomAt(index * 3) * 480,
+    y: 8 + randomAt(index * 3 + 1) * 164,
+    radius: 1.5 + randomAt(index * 3 + 2) * 2.5,
+  }));
+  const links = nodes.flatMap((node, index) =>
+    [index + 1, index + 3]
+      .filter((target) => target < nodes.length)
+      .map((target) => ({ from: node, to: nodes[target] })),
+  );
+  const palettes = [
+    { start: "#061827", end: "#0d5860", glow: "#83e3e7" },
+    { start: "#0a1028", end: "#1d4382", glow: "#69c7ff" },
+    { start: "#171327", end: "#673c55", glow: "#ffc27b" },
+    { start: "#071c20", end: "#176658", glow: "#73e0c3" },
+  ];
+  const palette = palettes[variant % palettes.length];
+  const gradientId = `course-art-${courseId}`;
+
+  return (
+    <svg
+      className="course-card-artwork"
+      viewBox="0 0 640 180"
+      preserveAspectRatio="xMidYMid slice"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor={palette.start} />
+          <stop offset="100%" stopColor={palette.end} />
+        </linearGradient>
+        <radialGradient id={`${gradientId}-glow`}>
+          <stop offset="0%" stopColor={palette.glow} stopOpacity=".9" />
+          <stop offset="100%" stopColor={palette.glow} stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <rect width="640" height="180" fill={`url(#${gradientId})`} />
+      <circle
+        cx={180 + randomAt(1000) * 400}
+        cy={randomAt(1001) * 180}
+        r="105"
+        fill={`url(#${gradientId}-glow)`}
+      />
+      <g fill="none" stroke={palette.glow} strokeOpacity=".4">
+        {links.map(({ from, to }, index) => (
+          <line
+            key={index}
+            x1={from.x}
+            y1={from.y}
+            x2={to.x}
+            y2={to.y}
+            strokeWidth={index % 3 === 0 ? 1.2 : 0.7}
+          />
+        ))}
+      </g>
+      <g fill={palette.glow}>
+        {nodes.map((node, index) => (
+          <circle
+            key={index}
+            cx={node.x}
+            cy={node.y}
+            r={node.radius}
+            fillOpacity={index % 4 === 0 ? ".95" : ".75"}
+          />
+        ))}
+      </g>
+      {variant === 1 && (
+        <g
+          fill="none"
+          stroke={palette.glow}
+          strokeOpacity=".42"
+          strokeWidth="1.2"
+        >
+          <circle cx="488" cy="90" r="52" strokeDasharray="3 7" />
+          <circle cx="488" cy="90" r="28" />
+          <path d="M436 90h104M488 38v104M451 53l74 74M525 53l-74 74" />
+        </g>
+      )}
+      {variant === 2 && (
+        <g
+          fill="#ffffff14"
+          stroke={palette.glow}
+          strokeOpacity=".55"
+          strokeWidth="1.4"
+        >
+          <path d="M370 42h74v26h-74zM480 42h74v26h-74zM425 112h74v26h-74z" />
+          <path d="M444 55h36M517 68v24l-55 20M407 68v24l55 20" fill="none" />
+        </g>
+      )}
+      {variant === 3 && (
+        <g stroke={palette.glow} strokeOpacity=".43" strokeWidth="2">
+          {Array.from({ length: 7 }, (_, index) => (
+            <line
+              key={index}
+              x1="330"
+              y1={28 + index * 19}
+              x2={440 + ((index * 47) % 160)}
+              y2={28 + index * 19}
+            />
+          ))}
+        </g>
+      )}
+    </svg>
+  );
+}
 function CourseGrid({
   courses,
   onChoose,
@@ -2974,6 +4226,11 @@ function CourseGrid({
             onClick={() => onChoose(course.id)}
           >
             <div className={`course-card-banner banner-${index % 4}`}>
+              <CourseArtwork
+                courseId={course.id}
+                seed={`${course.code} ${course.title}`}
+                variant={index % 4}
+              />
               <span className="course-card-banner-identity">
                 <span className="course-code">{course.code}</span>
                 <BookOpen size={22} strokeWidth={1.5} />

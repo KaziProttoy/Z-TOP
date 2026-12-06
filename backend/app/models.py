@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):
@@ -14,6 +14,8 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120))
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    gender: Mapped[str | None] = mapped_column(String(6), nullable=True)
     password_salt: Mapped[str] = mapped_column(String(64))
     password_hash: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -52,6 +54,7 @@ class Course(Base):
     code: Mapped[str] = mapped_column(String(30))
     title: Mapped[str] = mapped_column(String(160))
     color: Mapped[str] = mapped_column(String(24), default="#2e7966")
+    last_accessed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     owner: Mapped[User] = relationship(back_populates="courses")
     documents: Mapped[list[CourseDocument]] = relationship(back_populates="course", cascade="all, delete-orphan")
     decks: Mapped[list[FlashcardDeck]] = relationship(back_populates="course", cascade="all, delete-orphan")

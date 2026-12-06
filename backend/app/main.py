@@ -76,6 +76,16 @@ app.add_middleware(
 security = HTTPBearer(auto_error=False)
 Base.metadata.create_all(engine)
 with engine.begin() as connection:
+    user_columns = {column["name"] for column in inspect(connection).get_columns("users")}
+    user_migrations = {
+        "date_of_birth": "DATE NULL",
+        "gender": "VARCHAR(6) NULL",
+    }
+    for column_name, column_type in user_migrations.items():
+        if column_name not in user_columns:
+            connection.exec_driver_sql(
+                f"ALTER TABLE users ADD COLUMN {column_name} {column_type}"
+            )
     profile_columns = {column["name"] for column in inspect(connection).get_columns("student_profiles")}
     profile_migrations = {
         "father_name": "VARCHAR(120) NOT NULL DEFAULT ''",
@@ -96,6 +106,11 @@ with engine.begin() as connection:
             connection.exec_driver_sql(
                 f"ALTER TABLE student_profiles ADD COLUMN {column_name} {column_type}"
             )
+    course_columns = {column["name"] for column in inspect(connection).get_columns("courses")}
+    if "last_accessed_at" not in course_columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE courses ADD COLUMN last_accessed_at TIMESTAMP NULL"
+        )
 
 
 def get_db():
@@ -148,7 +163,16 @@ def _task_json(task: Task) -> dict[str, Any]:
 
 
 def _course_json(course: Course) -> dict[str, Any]:
-    return {"id": course.id, "code": course.code, "title": course.title, "color": course.color, "documents": [{"id": d.id, "fileName": d.file_name, "uploadedAt": d.uploaded_at.isoformat()} for d in course.documents], "deckCount": len(course.decks), "quizCount": len(course.quizzes)}
+    return {
+        "id": course.id,
+        "code": course.code,
+        "title": course.title,
+        "color": course.color,
+        "lastAccessedAt": course.last_accessed_at.isoformat() if course.last_accessed_at else None,
+        "documents": [{"id": d.id, "fileName": d.file_name, "uploadedAt": d.uploaded_at.isoformat()} for d in course.documents],
+        "deckCount": len(course.decks),
+        "quizCount": len(course.quizzes),
+    }
 
 
 @app.get("/api/health")
@@ -162,11 +186,28 @@ def register(payload: RegisterInput, db: Session = Depends(get_db)):
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=409, detail="An account with this email already exists")
     salt, password_hash = _hash_password(payload.password)
-    user = User(name=payload.name.strip(), email=email, password_salt=salt, password_hash=password_hash)
+    name = f"{payload.first_name} {payload.last_name}"
+    user = User(
+        name=name,
+        date_of_birth=payload.date_of_birth,
+        gender=payload.gender,
+        email=email,
+        password_salt=salt,
+        password_hash=password_hash,
+    )
     db.add(user)
     db.commit()
     db.refresh(user)
-    return {"token": _token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
+    return {
+        "token": _token(user.id),
+        "user": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "gender": user.gender,
+            "dateOfBirth": user.date_of_birth.isoformat(),
+        },
+    }
 
 
 @app.post("/api/auth/login")
@@ -174,18 +215,34 @@ def login(payload: LoginInput, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
     if not user or not hmac.compare_digest(_hash_password(payload.password, user.password_salt)[1], user.password_hash):
         raise HTTPException(status_code=401, detail="Email or password is incorrect")
-    return {"token": _token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
+    return {
+        "token": _token(user.id),
+        "user": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "gender": user.gender,
+            "dateOfBirth": user.date_of_birth.isoformat() if user.date_of_birth else None,
+        },
+    }
 
 
 @app.get("/api/auth/me")
 def me(user: User = Depends(current_user)):
-    return {"id": user.id, "name": user.name, "email": user.email}
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "gender": user.gender,
+        "dateOfBirth": user.date_of_birth.isoformat() if user.date_of_birth else None,
+    }
 
 
 def _student_profile_json(user: User, profile: StudentProfile | None) -> dict[str, Any]:
     return {
         "name": user.name,
         "email": user.email,
+        "gender": user.gender,
         "photoAvailable": _student_photo_available(user.id),
         "fatherName": profile.father_name if profile else "",
         "motherName": profile.mother_name if profile else "",
@@ -256,6 +313,8 @@ def update_student_profile(payload: StudentProfileInput, user: User = Depends(cu
     if profile is None:
         profile = StudentProfile(user_id=user.id)
     user.name = name
+    if payload.gender is not None:
+        user.gender = payload.gender
     profile.father_name = payload.father_name.strip()
     profile.mother_name = payload.mother_name.strip()
     profile.phone = payload.phone.strip()
@@ -362,6 +421,14 @@ def dashboard(user: User = Depends(current_user), db: Session = Depends(get_db))
 @app.get("/api/courses")
 def list_courses(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return [_course_json(c) for c in db.scalars(select(Course).where(Course.owner_id == user.id).order_by(Course.id.desc()))]
+
+
+@app.post("/api/courses/{course_id}/access")
+def record_course_access(course_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    course = _course(db, course_id, user.id)
+    course.last_accessed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"lastAccessedAt": course.last_accessed_at.isoformat()}
 
 
 @app.post("/api/courses", status_code=201)

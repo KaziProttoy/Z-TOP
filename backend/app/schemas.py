@@ -3,12 +3,36 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 class RegisterInput(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    first_name: str = Field(min_length=1, max_length=60)
+    last_name: str = Field(min_length=1, max_length=60)
+    date_of_birth: date
+    gender: Literal["male", "female"]
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Name fields cannot be blank")
+        return value
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def validate_date_of_birth(cls, value: date) -> date:
+        if value > date.today():
+            raise ValueError("Date of birth cannot be in the future")
+        return value
+
+    @model_validator(mode="after")
+    def validate_full_name_length(self) -> RegisterInput:
+        if len(f"{self.first_name} {self.last_name}") > 120:
+            raise ValueError("The combined name must be at most 120 characters")
+        return self
 
 
 class LoginInput(BaseModel):
@@ -24,6 +48,7 @@ class CourseInput(BaseModel):
 
 class StudentProfileInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+    gender: Literal["male", "female"] | None = None
     father_name: str = Field(default="", max_length=120)
     mother_name: str = Field(default="", max_length=120)
     phone: str = Field(default="", max_length=40)
