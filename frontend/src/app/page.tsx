@@ -13,6 +13,7 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Clock3,
   Download,
@@ -24,6 +25,8 @@ import {
   LayoutDashboard,
   LoaderCircle,
   LogOut,
+  Maximize2,
+  Minimize2,
   Moon,
   MessageSquareText,
   Menu,
@@ -41,7 +44,17 @@ import {
   X,
 } from "lucide-react";
 import Image from "next/image";
-import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import {
+  FormEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api, apiFile } from '@/lib/api';
 import type { Analytics, Asset, Citation, Course, Data, Doc, Message, OriginalFile, QuizResult, ReaderMaterial, StudentProfile, Task, User, View } from '@/lib/types';
@@ -79,6 +92,14 @@ const displayAssistantText = (text: string) =>
   text.replace(/^\s*\*{0,2}Answer:\*{0,2}\s*/i, "").replace(/\*\*/g, "");
 const DOCUMENT_FILE_ACCEPT =
   ".pdf,.doc,.docx,.pptx,.ppt,.xlsx,.xls,.csv,.odt,.odp,.ods,.html,.htm,.rtf,.txt,.md,.png,.jpg,.jpeg,.gif,.webp,.bmp,.adoc,.bat,.c,.cc,.cfg,.conf,.cpp,.cs,.css,.go,.h,.ini,.java,.js,.jsx,.log,.php,.properties,.py,.rb,.rs,.sass,.scss,.sh,.sql,.tex,.toml,.ts,.tsx,.xml,.yaml,.yml,.ps1,.rst,.less,.json,.ipynb";
+const PptxPresentationViewer = dynamic(
+  () =>
+    import("pptx-wasm/react").then((module) => module.PresentationViewer),
+  {
+    ssr: false,
+    loading: () => <div className="reader-pptx-loading">Loading slide preview…</div>,
+  },
+);
 
 type ChatSessionSummary = {
   id: number;
@@ -96,6 +117,23 @@ type SavedStudyMaterial = Asset & {
   courseCode: string;
   courseTitle: string;
   score?: number | null;
+};
+
+type ReaderResizeDirection = "n" | "e" | "s" | "w" | "ne" | "nw" | "se" | "sw";
+
+type ReaderResizeFrame = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+type ReaderResizeDrag = {
+  direction: ReaderResizeDirection;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  frame: ReaderResizeFrame;
 };
 
 export default function Home() {
@@ -139,11 +177,18 @@ export default function Home() {
   const [readerOriginalType, setReaderOriginalType] = useState("");
   const [readerElapsedSeconds, setReaderElapsedSeconds] = useState(0);
   const [readerLoading, setReaderLoading] = useState(false);
+  const [readerIsFullscreen, setReaderIsFullscreen] = useState(false);
+  const [readerResizeFrame, setReaderResizeFrame] = useState<ReaderResizeFrame | null>(null);
+  const [readerResizeDrag, setReaderResizeDrag] = useState<ReaderResizeDrag | null>(null);
+  const [readerPptxSlide, setReaderPptxSlide] = useState(0);
+  const [readerPptxSlideCount, setReaderPptxSlideCount] = useState(0);
+  const [readerPptxError, setReaderPptxError] = useState("");
   const [deletingDocumentId, setDeletingDocumentId] = useState<number | null>(null);
   const [deletingCourseId, setDeletingCourseId] = useState<number | null>(null);
   const [deletingTaskId, setDeletingTaskId] = useState<number | null>(null);
   const [deletingPlanCourseId, setDeletingPlanCourseId] = useState<number | null>(null);
   const [planCourseToRemove, setPlanCourseToRemove] = useState<number | "">("");
+  const readerModalRef = useRef<HTMLElement>(null);
   const docxPreviewRef = useRef<HTMLDivElement>(null);
   const [courseModal, setCourseModal] = useState(false);
   const [courseCode, setCourseCode] = useState("");
@@ -373,6 +418,14 @@ export default function Home() {
     }, 1000);
     return () => window.clearInterval(interval);
   }, [readerMaterial]);
+
+  useEffect(() => {
+    const syncReaderFullscreen = () => {
+      setReaderIsFullscreen(document.fullscreenElement === readerModalRef.current);
+    };
+    document.addEventListener("fullscreenchange", syncReaderFullscreen);
+    return () => document.removeEventListener("fullscreenchange", syncReaderFullscreen);
+  }, []);
 
   useEffect(() => {
     if (!readerOriginalUrl || !readerOriginalType.includes("wordprocessingml.document")) return;
@@ -1086,6 +1139,11 @@ export default function Home() {
       setReaderOriginalUrl(original?.url ?? null);
       setReaderOriginalType(original?.contentType ?? "");
       setReaderElapsedSeconds(0);
+      setReaderResizeFrame(null);
+      setReaderResizeDrag(null);
+      setReaderPptxSlide(0);
+      setReaderPptxSlideCount(0);
+      setReaderPptxError("");
     } catch (reason) {
       fail(reason);
     } finally {
@@ -1118,10 +1176,16 @@ export default function Home() {
     setReaderOriginalUrl(null);
     setReaderOriginalType("");
     setReaderElapsedSeconds(0);
+    setReaderResizeFrame(null);
+    setReaderResizeDrag(null);
+    setReaderPptxSlide(0);
+    setReaderPptxSlideCount(0);
+    setReaderPptxError("");
     if (minutes < 1) {
       setNotice("Reader time under 30 seconds was not added to study time.");
       return;
     }
+
     try {
       await api("/api/study-sessions", token, {
         method: "POST",
@@ -1132,6 +1196,127 @@ export default function Home() {
     } catch (reason) {
       fail(reason);
     }
+  }
+
+  async function toggleReaderFullscreen() {
+    const modal = readerModalRef.current;
+    if (!modal) return;
+    try {
+      if (document.fullscreenElement === modal) {
+        await document.exitFullscreen();
+      } else {
+        await modal.requestFullscreen();
+      }
+    } catch (reason) {
+      setNotice(
+        reason instanceof Error
+          ? `Could not change fullscreen mode: ${reason.message}`
+          : "Could not change fullscreen mode.",
+      );
+    }
+  }
+
+  function calculateReaderResizeFrame(
+    direction: ReaderResizeDirection,
+    deltaX: number,
+    deltaY: number,
+    frame: ReaderResizeFrame,
+  ): ReaderResizeFrame {
+    const margin = 12;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const maxWidth = Math.max(1, viewportWidth - margin * 2);
+    const maxHeight = Math.max(1, viewportHeight - margin * 2);
+    const minWidth = Math.min(320, maxWidth);
+    const minHeight = Math.min(360, maxHeight);
+    const clamp = (value: number, min: number, max: number) =>
+      Math.min(max, Math.max(min, value));
+
+    let width = frame.width;
+    let left = frame.left;
+    if (direction.includes("w")) {
+      const fixedRight = frame.left + frame.width;
+      const maxWestWidth = Math.max(minWidth, Math.min(maxWidth, fixedRight - margin));
+      width = clamp(frame.width - deltaX, minWidth, maxWestWidth);
+      left = fixedRight - width;
+    } else if (direction.includes("e")) {
+      const maxEastWidth = Math.max(
+        minWidth,
+        Math.min(maxWidth, viewportWidth - margin - frame.left),
+      );
+      width = clamp(frame.width + deltaX, minWidth, maxEastWidth);
+    }
+
+    let height = frame.height;
+    let top = frame.top;
+    if (direction.includes("n")) {
+      const fixedBottom = frame.top + frame.height;
+      const maxNorthHeight = Math.max(
+        minHeight,
+        Math.min(maxHeight, fixedBottom - margin),
+      );
+      height = clamp(frame.height - deltaY, minHeight, maxNorthHeight);
+      top = fixedBottom - height;
+    } else if (direction.includes("s")) {
+      const maxSouthHeight = Math.max(
+        minHeight,
+        Math.min(maxHeight, viewportHeight - margin - frame.top),
+      );
+      height = clamp(frame.height + deltaY, minHeight, maxSouthHeight);
+    }
+
+    return {
+      left: clamp(left, margin, viewportWidth - margin - width),
+      top: clamp(top, margin, viewportHeight - margin - height),
+      width,
+      height,
+    };
+  }
+
+  function moveReaderResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = readerResizeDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    setReaderResizeFrame(
+      calculateReaderResizeFrame(
+        drag.direction,
+        event.clientX - drag.startX,
+        event.clientY - drag.startY,
+        drag.frame,
+      ),
+    );
+  }
+
+  function endReaderResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (readerResizeDrag?.pointerId === event.pointerId) {
+      setReaderResizeDrag(null);
+    }
+  }
+
+  function resizeReaderWithKeyboard(
+    event: ReactKeyboardEvent<HTMLDivElement>,
+    direction: ReaderResizeDirection,
+    modal: HTMLElement | null,
+  ) {
+    const rect = modal?.getBoundingClientRect();
+    if (!rect) return;
+    const step = event.shiftKey ? 40 : 16;
+    let deltaX = 0;
+    let deltaY = 0;
+    if (event.key === "ArrowLeft") deltaX = -step;
+    else if (event.key === "ArrowRight") deltaX = step;
+    else if (event.key === "ArrowUp") deltaY = -step;
+    else if (event.key === "ArrowDown") deltaY = step;
+    else return;
+    event.preventDefault();
+    setReaderResizeFrame(
+      calculateReaderResizeFrame(direction, deltaX, deltaY, {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      }),
+    );
   }
 
   function signOut() {
@@ -1472,6 +1657,11 @@ export default function Home() {
       ? studyDocumentSelection.documentIds.filter((id) => course.documents.some((doc) => doc.id === id))
       : course.documents.map((doc) => doc.id)
     : [];
+  const readerIsPptx = Boolean(
+    readerOriginalUrl &&
+      (readerOriginalType.includes("presentationml.presentation") ||
+        readerMaterial?.fileName.toLowerCase().endsWith(".pptx")),
+  );
   const educationHistory = studentProfile
     ? [
         {
@@ -4061,6 +4251,18 @@ export default function Home() {
         >
           <section
             className="reader-modal"
+            ref={readerModalRef}
+            style={
+              !readerIsFullscreen && readerResizeFrame
+                ? {
+                    position: "fixed",
+                    left: readerResizeFrame.left,
+                    top: readerResizeFrame.top,
+                    width: readerResizeFrame.width,
+                    height: readerResizeFrame.height,
+                  }
+                : undefined
+            }
             role="dialog"
             aria-modal="true"
             aria-label={`Reading ${readerMaterial.fileName}`}
@@ -4082,6 +4284,15 @@ export default function Home() {
                     <Download size={16} />
                   </a>
                 )}
+                <button
+                  className="reader-fullscreen"
+                  type="button"
+                  onClick={() => void toggleReaderFullscreen()}
+                  aria-label={readerIsFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                  title={readerIsFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                >
+                  {readerIsFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+                </button>
                 <span className="reader-timer" aria-live="off">
                   <Clock3 size={16} />
                   {formatDuration(readerElapsedSeconds)}
@@ -4097,15 +4308,106 @@ export default function Home() {
                 </button>
               </div>
             </header>
-            <div className="reader-content">
+            <div
+              className={
+                readerIsPptx
+                  ? "reader-content reader-content-pptx"
+                  : "reader-content"
+              }
+            >
               {readerOriginalType === "application/pdf" && readerOriginalUrl ? (
                 <iframe
                   className="reader-pdf"
-                  src={readerOriginalUrl}
+                  src={`${readerOriginalUrl}#navpanes=0`}
                   title={readerMaterial.fileName}
                 />
               ) : readerOriginalType.startsWith("image/") && readerOriginalUrl ? (
                 <img className="reader-image" src={readerOriginalUrl} alt={readerMaterial.fileName} />
+              ) : readerIsPptx && readerOriginalUrl ? (
+                <div className="reader-pptx-viewer">
+                  <div className="reader-pptx-controls">
+                    <button
+                      type="button"
+                      aria-label="Previous slide"
+                      disabled={!readerPptxSlideCount || readerPptxSlide === 0}
+                      onClick={() =>
+                        setReaderPptxSlide((slide) => Math.max(0, slide - 1))
+                      }
+                    >
+                      <ChevronLeft size={16} />
+                      Previous
+                    </button>
+                    <span aria-live="polite">
+                      {readerPptxError
+                        ? "Slide preview unavailable"
+                        : readerPptxSlideCount
+                          ? `Slide ${readerPptxSlide + 1} of ${readerPptxSlideCount}`
+                          : "Loading slides…"}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Next slide"
+                      disabled={
+                        !readerPptxSlideCount ||
+                        readerPptxSlide >= readerPptxSlideCount - 1
+                      }
+                      onClick={() =>
+                        setReaderPptxSlide((slide) =>
+                          Math.min(readerPptxSlideCount - 1, slide + 1),
+                        )
+                      }
+                    >
+                      Next
+                      <ChevronRight size={16} />
+                    </button>
+                  </div>
+                  {readerPptxError ? (
+                    <div className="reader-pptx-fallback" role="alert">
+                      <p>
+                        Could not render the original slides: {readerPptxError}.
+                        Showing extracted text instead.
+                      </p>
+                      {readerMaterial.pages.map((page) => (
+                        <article className="reader-page" key={page.number}>
+                          <span className="reader-page-label">
+                            SLIDE {page.number}
+                          </span>
+                          <p>{page.text}</p>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="reader-pptx-canvas">
+                      <PptxPresentationViewer
+                        key={readerOriginalUrl}
+                        src={readerOriginalUrl}
+                        width="100%"
+                        height="100%"
+                        slide={readerPptxSlide}
+                        fit="contain"
+                        selectableText
+                        loading={
+                          <div className="reader-pptx-loading">
+                            Preparing slide preview…
+                          </div>
+                        }
+                        renderError={(previewError) => (
+                          <p className="reader-pptx-error" role="alert">
+                            {previewError.message}
+                          </p>
+                        )}
+                        onLoad={(info) => {
+                          setReaderPptxSlideCount(info.slideCount);
+                          setReaderPptxSlide(0);
+                        }}
+                        onError={(previewError) =>
+                          setReaderPptxError(previewError.message)
+                        }
+                        onSlideChange={setReaderPptxSlide}
+                      />
+                    </div>
+                  )}
+                </div>
               ) : readerOriginalType.includes("wordprocessingml.document") && readerOriginalUrl ? (
                 <div className="reader-docx-preview" ref={docxPreviewRef} />
               ) : (
@@ -4120,7 +4422,9 @@ export default function Home() {
               )}
             </div>
             <footer className="reader-footer">
-              <span>Time is logged when you close this reader.</span>
+              <span>
+                Resize from any edge. PDF toolbar: thumbnails and zoom.
+              </span>
               <button
                 className="button button-green"
                 type="button"
@@ -4130,6 +4434,57 @@ export default function Home() {
                 Finish reading
               </button>
             </footer>
+            {!readerIsFullscreen &&
+              (
+                [
+                  ["n", "top edge"],
+                  ["e", "right edge"],
+                  ["s", "bottom edge"],
+                  ["w", "left edge"],
+                  ["ne", "top-right corner"],
+                  ["nw", "top-left corner"],
+                  ["se", "bottom-right corner"],
+                  ["sw", "bottom-left corner"],
+                ] as const
+              ).map(([direction, label]) => (
+                <div
+                  key={direction}
+                  className={`reader-resize-handle reader-resize-${direction}`}
+                  role="separator"
+                  aria-label={`Resize reader from ${label}`}
+                  tabIndex={0}
+                  onPointerDown={(event) => {
+                    if (readerIsFullscreen) return;
+                    const modal = event.currentTarget.parentElement;
+                    if (!modal) return;
+                    const rect = modal.getBoundingClientRect();
+                    event.preventDefault();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    setReaderResizeDrag({
+                      direction,
+                      pointerId: event.pointerId,
+                      startX: event.clientX,
+                      startY: event.clientY,
+                      frame: {
+                        left: rect.left,
+                        top: rect.top,
+                        width: rect.width,
+                        height: rect.height,
+                      },
+                    });
+                  }}
+                  onPointerMove={moveReaderResize}
+                  onPointerUp={endReaderResize}
+                  onPointerCancel={endReaderResize}
+                  onKeyDown={(event) =>
+                    resizeReaderWithKeyboard(
+                      event,
+                      direction,
+                      event.currentTarget.parentElement,
+                    )
+                  }
+                />
+              ))}
           </section>
         </div>
       )}
