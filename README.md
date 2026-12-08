@@ -11,7 +11,7 @@ The application has a **Next.js frontend** and a **FastAPI backend**. Student ac
 - **Course workspace** — Create courses and keep each course's learning materials together.
 - **Document reader and uploads** — Upload PDF, DOCX, TXT, Markdown, and common raster-image files. The backend extracts text and keeps page information for course materials.
 - **Z-Chat** — Ask questions about a course. Relevant passages are retrieved from the uploaded materials and returned with file/page citations. General-chat conversations are saved to the signed-in account and support broader questions, image attachments, and optional course context.
-- **Study tools** — Generate flashcards, multiple-choice practice questions, and key takeaways from selected course documents. Extractive fallbacks are used when the language-model service is unavailable.
+- **Study tools** — Generate 10 flashcards and 10 multiple-choice practice questions from selected course documents, plus key takeaways covering the complete selected material. New flashcards and takeaways use concise answers, descriptive headings, and key-point bullets. Repeat generations rotate their review focus and use recent saved sets to reduce repetition. Study history lists every saved format across all courses, regardless of the active course or selected source files; choosing a set switches to its course. New quiz/flashcard/takeaway actions clear only the current view; generated sets and quiz scores remain in history until the selected set is deleted. Older saved sets remain readable and are not rewritten. Extractive fallbacks are used when the language-model service is unavailable.
 - **Syllabus and deadline extraction** — Upload a syllabus to identify explicit academic deadlines and add them to the planner.
 - **Study planner** — Create a study schedule based on a course, exam date, available study hours, existing workload, and available quiz-score history.
 - **Tasks and study tracking** — Add and update tasks, log study sessions, and view study-time analytics.
@@ -121,7 +121,8 @@ The backend loads `backend/.env` when its AI module starts. Keep real keys and s
 | `TOKEN_SECRET` | Secret used to sign login tokens. Replace the development value with a long, random secret before deployment. |
 | `FRONTEND_ORIGIN` | Frontend origin allowed by backend CORS. Defaults to `http://localhost:3000` for local development; set it to the deployed frontend origin in production. |
 | `GROQ_API_KEY` | Enables AI text generation for Z-Chat, flashcards, quizzes, takeaways, and AI-assisted syllabus deadline extraction. |
-| `GROQ_MODEL` | Optional Groq model name. Defaults to `openai/gpt-oss-120b`. |
+| `GROQ_MODEL` | Optional default Groq model for study generation. Defaults to `openai/gpt-oss-120b`. |
+| `GROQ_CHAT_MODEL` | Optional Z-Chat model. Defaults to `openai/gpt-oss-20b` for faster replies. |
 | `GROQ_VISION_MODEL` | Optional Groq vision model for images attached to Z-Chat. Defaults to `qwen/qwen3.8-27b`. |
 | `GROQ_NATIVE_JSON` | Set to `true` to request Groq's JSON response mode for structured generation. |
 | `GEMINI_API_KEY` | Enables Gemini text embeddings used to index and search course documents semantically. |
@@ -177,8 +178,11 @@ All routes below are under the `/api` prefix. Except for the health check and re
 | POST | `/general-chats/sessions` | Create a saved general Z-Chat conversation |
 | GET | `/general-chats` | List saved general Z-Chat conversations |
 | GET | `/general-chats/{session_id}` | Read a saved general Z-Chat conversation |
+| DELETE | `/general-chats/{session_id}` | Delete a saved general Z-Chat conversation and its messages |
 | POST | `/courses/{course_id}/flashcards` | Generate flashcards from selected course documents |
 | POST | `/courses/{course_id}/quizzes` | Generate practice multiple-choice questions |
+| GET | `/courses/{course_id}/study-materials` | List saved study sets |
+| DELETE | `/courses/{course_id}/study-materials/{kind}/{item_id}` | Delete a saved study set |
 | POST | `/quizzes/{quiz_id}/submit` | Submit answers and calculate a quiz score |
 | POST | `/courses/{course_id}/summary` | Generate key takeaways |
 | POST | `/courses/{course_id}/syllabus` | Upload a syllabus and extract deadlines |
@@ -233,7 +237,6 @@ uvicorn app.main:app --reload --port 8000
 ## Limitations
 - OCR for image course materials and scanned PDFs requires the Tesseract OCR executable on the backend. Z-Chat image attachments use the configured Groq vision model instead.
 - Semantic document search requires both Gemini embeddings and a working Qdrant store. Without embeddings, course chat uses keyword-based matching.
-- The repository contains quiz-generation and quiz-submission endpoints, as well as quiz database models. The current quiz-generation handler returns generated questions but does not create a quiz database record, so the submission endpoint's persisted-quiz flow needs to be completed before quiz scores can be reliably saved and shown in analytics.
 - The backend's environment template does not currently include every optional integration variable. Configure the required values in your hosting provider's backend environment settings; do not commit secrets to the repository.
 
 

@@ -16,6 +16,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(120))
     date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
     gender: Mapped[str | None] = mapped_column(String(6), nullable=True)
+    profile_photo_extension: Mapped[str | None] = mapped_column(String(8), nullable=True)
     password_salt: Mapped[str] = mapped_column(String(64))
     password_hash: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -90,6 +91,7 @@ class FlashcardDeck(Base):
     course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
     topic: Mapped[str] = mapped_column(String(160))
     cards_json: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(20), default="flashcards", server_default="flashcards")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     course: Mapped[Course] = relationship(back_populates="decks")
 

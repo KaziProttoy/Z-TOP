@@ -332,6 +332,7 @@ User: {question}""",
             "outside knowledge. "
             "Do not invent facts or sources. You cannot browse the web, so say when current information is needed."
         ),
+        model=os.getenv("GROQ_CHAT_MODEL", os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")),
     )
     citations: list[dict[str, Any]] = []
     used_course_indexes = {

@@ -8,11 +8,12 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import (
     create_general_chat_session,
+    delete_general_chat_session,
     general_chat,
     get_general_chat_session,
     list_general_chat_sessions,
 )
-from app.models import Base, GeneralChatMessage, User
+from app.models import Base, GeneralChatMessage, GeneralChatSession, User
 from app.schemas import GeneralChatInput, GeneralChatSessionInput
 
 
@@ -103,6 +104,38 @@ class GeneralChatHistoryTests(unittest.TestCase):
             get_general_chat_session(created["id"], user=other_user, db=self.db)
 
         self.assertEqual(error.exception.status_code, 404)
+
+    def test_owner_can_delete_saved_chat_and_its_messages(self):
+        with patch("app.main.ai.groq_ready", return_value=True):
+            created = create_general_chat_session(
+                GeneralChatSessionInput(title="Delete this conversation"),
+                user=self.user,
+                db=self.db,
+            )
+        self.db.add(
+            GeneralChatMessage(
+                session_id=created["id"],
+                role="user",
+                content="This message should be removed with the chat.",
+            )
+        )
+        self.db.commit()
+
+        self.assertEqual(
+            delete_general_chat_session(created["id"], user=self.user, db=self.db),
+            {"deleted": True},
+        )
+        self.assertIsNone(self.db.get(GeneralChatSession, created["id"]))
+        self.assertEqual(
+            list(
+                self.db.scalars(
+                    select(GeneralChatMessage).where(
+                        GeneralChatMessage.session_id == created["id"]
+                    )
+                )
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":

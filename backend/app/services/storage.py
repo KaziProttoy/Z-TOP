@@ -29,5 +29,9 @@ def download(path: str) -> bytes:
     return _storage().download(path)
 
 
+def list_files(path: str, search: str) -> list[dict[str, Any]]:
+    return _storage().list(path, {"search": search, "limit": 1000})
+
+
 def remove(path: str) -> None:
     _storage().remove([path])

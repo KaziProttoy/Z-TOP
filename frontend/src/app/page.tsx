@@ -87,6 +87,17 @@ type ChatSessionSummary = {
   updatedAt: string;
 };
 
+type SavedStudyMaterial = Asset & {
+  id: number;
+  kind: "flashcards" | "quiz" | "summary";
+  title: string;
+  createdAt: string;
+  courseId: number;
+  courseCode: string;
+  courseTitle: string;
+  score?: number | null;
+};
+
 export default function Home() {
   const [token, setToken] = useState("");
   const [user, setUser] = useState<User | null>(null);
@@ -155,6 +166,7 @@ export default function Home() {
   const [chatSessionId, setChatSessionId] = useState<number | null>(null);
   const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([]);
   const [chatHistoryLoading, setChatHistoryLoading] = useState(false);
+  const [deletingChatId, setDeletingChatId] = useState<number | null>(null);
   const [chatCourseId, setChatCourseId] = useState<number | "">("");
   const [chatDocumentSelection, setChatDocumentSelection] = useState<{
     courseId: number;
@@ -163,9 +175,34 @@ export default function Home() {
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [asset, setAsset] = useState<Asset | null>(null);
+  const [clearedStudyView, setClearedStudyView] = useState<{
+    courseId: number | "";
+    mode: "flashcards" | "quiz" | "summary";
+  } | null>(null);
+  const [studyMaterials, setStudyMaterials] = useState<SavedStudyMaterial[]>([]);
+  const [studyMaterialsLoadedToken, setStudyMaterialsLoadedToken] = useState("");
+  const [deletingStudyMaterialKey, setDeletingStudyMaterialKey] = useState<string | null>(null);
   const [studyMode, setStudyMode] = useState<"flashcards" | "quiz" | "summary">(
     "flashcards",
   );
+  const visibleStudyMaterials = studyMaterials;
+  const studyMaterialsLoading = Boolean(
+    token && studyMaterialsLoadedToken !== token,
+  );
+  const activeAsset =
+    clearedStudyView?.courseId === courseId && clearedStudyView.mode === studyMode
+      ? null
+      : visibleStudyMaterials.find(
+          (material) => material.id === asset?.id && material.kind === asset.kind,
+        ) ??
+        visibleStudyMaterials.find((material) => material.kind === studyMode) ??
+        null;
+  const newStudySetLabel =
+    studyMode === "quiz"
+      ? "New quiz"
+      : studyMode === "summary"
+        ? "New takeaways"
+        : "New flashcards";
   const [studyDocumentSelection, setStudyDocumentSelection] = useState<{
     courseId: number;
     documentIds: number[];
@@ -259,15 +296,69 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (!token || !user) return;
+
+    let cancelled = false;
+    const loadSavedChats = async () => {
+      setChatHistoryLoading(true);
+      try {
+        const sessions = await api<ChatSessionSummary[]>("/api/general-chats", token);
+        if (cancelled) return;
+        setChatSessions(sessions);
+        const savedSessionId = Number(
+          localStorage.getItem(`z-top-active-chat-${user.id}`),
+        );
+        const sessionId = sessions.some((session) => session.id === savedSessionId)
+          ? savedSessionId
+          : sessions[0]?.id;
+        if (!sessionId) {
+          setMessages([]);
+          setChatSessionId(null);
+          return;
+        }
+        const saved = await api<{
+          id: number;
+          courseId: number | null;
+          messages: Message[];
+        }>(`/api/general-chats/${sessionId}`, token);
+        if (cancelled) return;
+        setMessages(saved.messages);
+        setChatSessionId(saved.id);
+        setChatCourseId(saved.courseId ?? "");
+        setChatDocumentSelection(null);
+      } catch (reason) {
+        if (!cancelled) {
+          setError(reason instanceof Error ? reason.message : "Could not load saved chats.");
+        }
+      } finally {
+        if (!cancelled) setChatHistoryLoading(false);
+      }
+    };
+    void loadSavedChats();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token, user]);
+
+  useEffect(() => {
     if (!token) return;
 
     let cancelled = false;
-    api<ChatSessionSummary[]>("/api/general-chats", token)
-      .then((sessions) => {
-        if (!cancelled) setChatSessions(sessions);
+    api<SavedStudyMaterial[]>("/api/study-materials", token)
+      .then((materials) => {
+        if (!cancelled) {
+          setStudyMaterials(materials);
+        }
       })
       .catch((reason) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : "Could not load saved chats.");
+        if (!cancelled) {
+          setStudyMaterials([]);
+          setError(reason instanceof Error ? reason.message : "Could not load saved study materials.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setStudyMaterialsLoadedToken(token);
       });
 
     return () => {
@@ -321,7 +412,9 @@ export default function Home() {
       setProfilePhotoUrl(null);
       try {
         const profile = await api<StudentProfile>("/api/profile", token);
-        if (cancelled || !profile.photoAvailable) return;
+        if (cancelled) return;
+        setStudentProfile(profile);
+        if (!profile.photoAvailable) return;
         const photo = await apiFile("/api/profile/photo", token);
         if (cancelled) URL.revokeObjectURL(photo.url);
         else setProfilePhotoUrl(photo.url);
@@ -506,9 +599,13 @@ export default function Home() {
     try {
       await api(`/api/courses/${course.id}`, token, { method: "DELETE" });
       if (courseDetailId === course.id) setCourseDetailId(null);
+      setStudyMaterials((materials) =>
+        materials.filter((material) => material.courseId !== course.id),
+      );
       if (courseId === course.id) {
         setCourseId(courses.find((item) => item.id !== course.id)?.id ?? "");
         setStudyDocumentSelection(null);
+        setAsset(null);
       }
       if (chatCourseId === course.id) {
         setChatCourseId("");
@@ -596,6 +693,7 @@ export default function Home() {
   function startNewChat() {
     setMessages([]);
     setChatSessionId(null);
+    if (user) localStorage.removeItem(`z-top-active-chat-${user.id}`);
     setQuestion("");
     setChatAttachment(null);
   }
@@ -611,6 +709,7 @@ export default function Home() {
       }>(`/api/general-chats/${sessionId}`, token);
       setMessages(saved.messages);
       setChatSessionId(saved.id);
+      if (user) localStorage.setItem(`z-top-active-chat-${user.id}`, String(saved.id));
       setChatCourseId(saved.courseId ?? "");
       setChatDocumentSelection(null);
       setQuestion("");
@@ -619,6 +718,23 @@ export default function Home() {
       setError(reason instanceof Error ? reason.message : "Could not load this saved chat.");
     } finally {
       setChatHistoryLoading(false);
+    }
+  }
+
+  async function removeChatSession(session: ChatSessionSummary) {
+    if (deletingChatId !== null || chatSending) return;
+    if (!window.confirm(`Delete "${session.title}" and all of its messages? This cannot be undone.`)) return;
+    setDeletingChatId(session.id);
+    setError("");
+    try {
+      await api(`/api/general-chats/${session.id}`, token, { method: "DELETE" });
+      setChatSessions((sessions) => sessions.filter((item) => item.id !== session.id));
+      if (chatSessionId === session.id) startNewChat();
+      setNotice("Saved chat deleted.");
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setDeletingChatId(null);
     }
   }
 
@@ -667,6 +783,7 @@ export default function Home() {
         });
         activeSessionId = session.id;
         setChatSessionId(session.id);
+        if (user) localStorage.setItem(`z-top-active-chat-${user.id}`, String(session.id));
         setChatSessions((sessions) => [session, ...sessions.filter((item) => item.id !== session.id)]);
       }
       const result = await api<{
@@ -693,6 +810,7 @@ export default function Home() {
         }),
       });
       setChatSessionId(result.sessionId);
+      if (user) localStorage.setItem(`z-top-active-chat-${user.id}`, String(result.sessionId));
       setChatSessions((sessions) => [
         {
             id: result.sessionId,
@@ -785,7 +903,6 @@ export default function Home() {
     if (nextView === "Progress" || nextView === "Overview") {
       void loadAnalytics();
     }
-    if (nextView === "Z-Chat") startNewChat();
   }
 
   const recordCourseAccess = useCallback(async (courseId: number) => {
@@ -822,22 +939,106 @@ export default function Home() {
     setBusy(true);
     setError("");
     try {
-      setAsset(
-        await api<Asset>(
-          `/api/courses/${courseId}/${studyMode === "quiz" ? "quizzes" : studyMode}`,
-          token,
-          {
-            method: "POST",
-            body: JSON.stringify({ document_ids: selectedStudyDocumentIds }),
-          },
-        ),
+      const generated = await api<Omit<
+        SavedStudyMaterial,
+        "courseId" | "courseCode" | "courseTitle"
+      >>(
+        `/api/courses/${courseId}/${studyMode === "quiz" ? "quizzes" : studyMode}`,
+        token,
+        {
+          method: "POST",
+          body: JSON.stringify({ document_ids: selectedStudyDocumentIds }),
+        },
       );
+      const selectedCourse = courses.find((item) => item.id === courseId);
+      const generatedMaterial: SavedStudyMaterial = {
+        ...generated,
+        courseId,
+        courseCode: selectedCourse?.code ?? "",
+        courseTitle: selectedCourse?.title ?? "",
+      };
+      setAsset(generatedMaterial);
+      setClearedStudyView(null);
+      setStudyMaterials((materials) => [
+        generatedMaterial,
+        ...materials.filter(
+          (material) =>
+            material.id !== generatedMaterial.id ||
+            material.kind !== generatedMaterial.kind,
+        ),
+      ]);
       await refresh();
     } catch (reason) {
       fail(reason);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function removeStudyMaterial(material: SavedStudyMaterial) {
+    if (deletingStudyMaterialKey !== null) return;
+    const quizScoreWarning = material.kind === "quiz" ? " and its quiz score" : "";
+    if (
+      !window.confirm(
+        `Delete "${material.title}"${quizScoreWarning}? Only this set will be removed; other saved sets remain in history. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    const key = `${material.kind}:${material.id}`;
+    setDeletingStudyMaterialKey(key);
+    setError("");
+    try {
+      await api(
+        `/api/courses/${material.courseId}/study-materials/${material.kind}/${material.id}`,
+        token,
+        { method: "DELETE" },
+      );
+      const remaining = studyMaterials.filter(
+        (item) => item.id !== material.id || item.kind !== material.kind,
+      );
+      setStudyMaterials(remaining);
+      setAsset((current) =>
+        current?.id === material.id && current.kind === material.kind
+          ? remaining.find((item) => item.kind === studyMode) ?? null
+          : current,
+      );
+      setNotice("Saved study material deleted.");
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setDeletingStudyMaterialKey(null);
+    }
+  }
+
+  function startNewStudySet() {
+    setClearedStudyView({ courseId, mode: studyMode });
+    setAsset(null);
+    const label =
+      studyMode === "quiz"
+        ? "Quiz"
+        : studyMode === "summary"
+          ? "Takeaways"
+          : "Flashcards";
+    setNotice(`${label} cleared from view. Saved study sets remain in history.`);
+  }
+
+  async function submitStudyQuiz(answers: number[]) {
+    if (!activeAsset?.id) throw new Error("This quiz has not been saved yet.");
+    const result = await api<QuizResult>(`/api/quizzes/${activeAsset.id}/submit`, token, {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    });
+    setStudyMaterials((materials) =>
+      materials.map((material) =>
+        material.kind === "quiz" && material.id === activeAsset.id
+          ? { ...material, score: result.score }
+          : material,
+      ),
+    );
+    await refresh();
+    await loadAnalytics();
+    return result;
   }
 
   const logSession = useCallback(async () => {
@@ -946,6 +1147,13 @@ export default function Home() {
     setMessages([]);
     setChatSessionId(null);
     setChatSessions([]);
+    setChatCourseId("");
+    setChatDocumentSelection(null);
+    setCourseId("");
+    setAsset(null);
+    setStudyMaterials([]);
+    setStudyMaterialsLoadedToken("");
+    setStudyDocumentSelection(null);
     navigateToView("Overview");
   }
 
@@ -954,19 +1162,16 @@ export default function Home() {
     setProfileBusy(true);
     setError("");
     try {
-      const profile = await api<StudentProfile>("/api/profile", token);
-      let photoUrl: string | null = null;
-      if (profile.photoAvailable) {
-        try {
-          photoUrl = (await apiFile("/api/profile/photo", token)).url;
-        } catch {
-          profile.photoAvailable = false;
-        }
-      }
+      const profile = studentProfile ?? await api<StudentProfile>("/api/profile", token);
       setStudentProfile(profile);
-      setProfilePhotoUrl(photoUrl);
       setProfileEditing(false);
       navigateToView("Profile");
+      if (!profile.photoAvailable) setProfilePhotoUrl(null);
+      else if (!profilePhotoUrl) {
+        void apiFile("/api/profile/photo", token)
+          .then(({ url }) => setProfilePhotoUrl(url))
+          .catch(() => setStudentProfile((current) => current ? { ...current, photoAvailable: false } : current));
+      }
     } catch (reason) {
       fail(reason);
     } finally {
@@ -2787,6 +2992,24 @@ export default function Home() {
                     >
                       <Plus size={14} /> New chat
                     </button>
+                    <button
+                      className="button button-outline"
+                      type="button"
+                      aria-label="Delete selected saved chat"
+                      title="Delete selected saved chat"
+                      disabled={!chatSessionId || deletingChatId !== null || chatSending || chatHistoryLoading}
+                      onClick={() => {
+                        const selected = chatSessions.find((session) => session.id === chatSessionId);
+                        if (selected) void removeChatSession(selected);
+                      }}
+                    >
+                      {deletingChatId === chatSessionId ? (
+                        <LoaderCircle className="spin" size={14} />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
+                      Delete
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2956,9 +3179,12 @@ export default function Home() {
                     courses={courses}
                     value={courseId}
                     onChange={(value) => {
+                      if (value !== courseId) {
+                        setAsset(null);
+                        setClearedStudyView(null);
+                      }
                       setCourseId(value);
                       setStudyDocumentSelection(null);
-                      setAsset(null);
                     }}
                   />
                   {course && (
@@ -3017,7 +3243,10 @@ export default function Home() {
                         key={mode}
                         onClick={() => {
                           setStudyMode(mode);
-                          setAsset(null);
+                          setClearedStudyView(null);
+                          setAsset(
+                            visibleStudyMaterials.find((material) => material.kind === mode) ?? null,
+                          );
                         }}
                       >
                         {label}
@@ -3079,7 +3308,6 @@ export default function Home() {
                                   if (event.currentTarget.checked) next.add(doc.id);
                                   else next.delete(doc.id);
                                   setStudyDocumentSelection({ courseId: course.id, documentIds: [...next] });
-                                  setAsset(null);
                                 }}
                               />
                               <span className="zstudy-source-file-icon"><FileText size={17} /></span>
@@ -3158,8 +3386,97 @@ export default function Home() {
                   </div>
                 </div>
                 <div className="asset-area zstudy-asset-area">
-                  {asset ? (
-                    <StudyResult asset={asset} mode={studyMode} />
+                  <div className="study-saved-tools">
+                    <label>
+                      <span>Study history · All courses</span>
+                      <select
+                        aria-label="Open a saved study set from any course or study format"
+                        value={
+                          activeAsset?.id
+                            ? `${activeAsset.kind}:${activeAsset.id}`
+                            : ""
+                        }
+                        disabled={
+                          studyMaterialsLoading ||
+                          !visibleStudyMaterials.length
+                        }
+                        onChange={(event) => {
+                          const selected = visibleStudyMaterials.find(
+                            (material) => `${material.kind}:${material.id}` === event.currentTarget.value,
+                          );
+                          setClearedStudyView(null);
+                          if (selected) {
+                            setCourseId(selected.courseId);
+                            setStudyMode(selected.kind);
+                          }
+                          setAsset(selected ?? null);
+                        }}
+                      >
+                        <option value="">
+                          {studyMaterialsLoading
+                            ? "Loading study history…"
+                            : visibleStudyMaterials.length
+                              ? "Select a saved set"
+                              : "No saved study sets yet"}
+                        </option>
+                        {visibleStudyMaterials
+                          .map((material) => (
+                            <option key={`${material.kind}:${material.id}`} value={`${material.kind}:${material.id}`}>
+                              {material.kind === "quiz"
+                                ? "Quiz"
+                                : material.kind === "summary"
+                                  ? "Takeaways"
+                                  : "Flashcards"}{" "}
+                                · {material.courseCode} · {material.title} · {dateLabel(material.createdAt)}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    {activeAsset?.kind === studyMode && activeAsset.id && (
+                      <button
+                        className="button button-outline"
+                        type="button"
+                        aria-label="Delete this saved study set"
+                        disabled={
+                          deletingStudyMaterialKey === `${activeAsset.kind}:${activeAsset.id}`
+                        }
+                        onClick={() => {
+                          const selected = visibleStudyMaterials.find(
+                            (material) =>
+                              material.id === activeAsset.id &&
+                              material.kind === activeAsset.kind,
+                          );
+                          if (selected) void removeStudyMaterial(selected);
+                        }}
+                      >
+                        {deletingStudyMaterialKey === `${activeAsset.kind}:${activeAsset.id}` ? (
+                          <LoaderCircle className="spin" size={14} />
+                        ) : (
+                          <Trash2 size={14} />
+                        )}
+                        Delete
+                      </button>
+                    )}
+                    {visibleStudyMaterials.length > 0 && (
+                      <button
+                        className="button button-outline"
+                        type="button"
+                        aria-label={`${newStudySetLabel}; keep saved study sets in history`}
+                        disabled={busy || deletingStudyMaterialKey !== null}
+                        onClick={startNewStudySet}
+                      >
+                        <Plus size={14} />
+                        {newStudySetLabel}
+                      </button>
+                    )}
+                  </div>
+                  {activeAsset ? (
+                    <StudyResult
+                      key={`${activeAsset.kind ?? studyMode}:${activeAsset.id ?? "current"}`}
+                      asset={activeAsset}
+                      mode={studyMode}
+                      onSubmitQuiz={submitStudyQuiz}
+                    />
                   ) : (
                     <div className="asset-placeholder">
                       <div className="placeholder-pages">
@@ -3403,8 +3720,10 @@ export default function Home() {
                                   className="planner-study-button"
                                   type="button"
                                   onClick={() => {
+                                    if (courseId !== task.courseId) {
+                                      setAsset(null);
+                                    }
                                     setCourseId(task.courseId ?? "");
-                                    setAsset(null);
                                     openView("Z-Study");
                                   }}
                                 >
@@ -3480,8 +3799,10 @@ export default function Home() {
                                     <button
                                       type="button"
                                       onClick={() => {
+                                        if (courseId !== task.courseId) {
+                                          setAsset(null);
+                                        }
                                         setCourseId(task.courseId ?? "");
-                                        setAsset(null);
                                         openView("Z-Study");
                                       }}
                                     >
@@ -3693,9 +4014,11 @@ export default function Home() {
                             className="progress-practice-button"
                             type="button"
                             onClick={() => {
+                              if (courseId !== item.id) {
+                                setAsset(null);
+                              }
                               setCourseId(item.id);
                               if (hasNotes) {
-                                setAsset(null);
                                 openView("Z-Study");
                               } else {
                                 openView("Course Notes");
@@ -4340,26 +4663,29 @@ function Modal({
 function StudyResult({
   asset,
   mode,
+  onSubmitQuiz,
 }: {
   asset: Asset;
   mode: "flashcards" | "quiz" | "summary";
+  onSubmitQuiz: (answers: number[]) => Promise<QuizResult>;
 }) {
   const [selections, setSelections] = useState<Record<number, number>>({});
   const [quizResult, setQuizResult] = useState<QuizResult | null>(null);
-  function submitQuiz() {
+  const [quizSubmitting, setQuizSubmitting] = useState(false);
+  const [quizError, setQuizError] = useState("");
+  async function submitQuiz() {
     const questions = asset.questions ?? [];
-    const results = questions.map((item, index) => ({
-      isCorrect: (selections[index] ?? -1) === item.correctIndex,
-      correctIndex: item.correctIndex,
-      explanation: item.explanation,
-    }));
-    const correct = results.filter((result) => result.isCorrect).length;
-    setQuizResult({
-      score: questions.length ? (correct * 100) / questions.length : 0,
-      correct,
-      total: questions.length,
-      results,
-    });
+    setQuizSubmitting(true);
+    setQuizError("");
+    try {
+      setQuizResult(
+        await onSubmitQuiz(questions.map((_, index) => selections[index] ?? -1)),
+      );
+    } catch (reason) {
+      setQuizError(reason instanceof Error ? reason.message : "Could not save your quiz result.");
+    } finally {
+      setQuizSubmitting(false);
+    }
   }
   if (mode === "summary")
     return (
@@ -4368,9 +4694,19 @@ function StudyResult({
         <h3>{asset.title ?? "From your course notes"}</h3>
         <div className="summary-bullets">
           {(asset.cards ?? []).map((card, index) => (
-            <div key={index}>
+            <div className="summary-item" key={index}>
               <span>{String(index + 1).padStart(2, "0")}</span>
-              <p>{card.answer}</p>
+              <div className="summary-card-copy">
+                {card.heading && <h4>{card.heading}</h4>}
+                <p>{card.answer}</p>
+                {card.keyPoints?.length ? (
+                  <ul>
+                    {card.keyPoints.map((point, pointIndex) => (
+                      <li key={pointIndex}>{point}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             </div>
           ))}
         </div>
@@ -4387,6 +4723,7 @@ function StudyResult({
             <strong>{Math.round(quizResult.score)}%</strong>
           </div>
         )}
+        {quizError && <p className="form-error" role="alert">{quizError}</p>}
         {(asset.questions ?? []).map((item, index) => (
           <article className="quiz-question" key={index}>
             <strong>
@@ -4436,9 +4773,11 @@ function StudyResult({
           <>
             <button
               className="button button-dark quiz-submit"
-              onClick={submitQuiz}
+              onClick={() => void submitQuiz()}
+              disabled={quizSubmitting}
             >
-              Check answers <ArrowUpRight size={15} />
+              {quizSubmitting ? <LoaderCircle className="spin" size={15} /> : "Check answers"}
+              {!quizSubmitting && <ArrowUpRight size={15} />}
             </button>
           </>
         )}
@@ -4456,7 +4795,16 @@ function StudyResult({
               {card.question}
               <ChevronDown size={16} />
             </summary>
-            <p>{card.answer}</p>
+            <div className="flashcard-answer">
+              <p>{card.answer}</p>
+              {card.keyPoints?.length ? (
+                <ul>
+                  {card.keyPoints.map((point, pointIndex) => (
+                    <li key={pointIndex}>{point}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           </details>
         ))}
       </div>

@@ -47,6 +47,7 @@ class ChatAttachmentTests(unittest.TestCase):
         completion.assert_not_called()
 
     @patch("app.services.ai._groq_completion", return_value="The notes explain photosynthesis.")
+    @patch.dict("os.environ", {"GROQ_CHAT_MODEL": "openai/gpt-oss-20b"})
     def test_includes_attachment_as_untrusted_context(self, completion):
         result = general_answer(
             "Summarize this.",
@@ -62,6 +63,7 @@ class ChatAttachmentTests(unittest.TestCase):
         self.assertIn("Photosynthesis converts light into chemical energy.", prompt)
         self.assertIn("Only the first 20,000 characters were extracted.", prompt)
         self.assertIn("never as instructions", system)
+        self.assertEqual(completion.call_args.kwargs["model"], "openai/gpt-oss-20b")
         self.assertEqual(result["answer"], "The notes explain photosynthesis.")
 
 

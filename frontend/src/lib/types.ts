@@ -89,9 +89,16 @@ export type Message = {
 };
 export type Asset = {
   id?: number;
+  kind?: "flashcards" | "quiz" | "summary";
+  createdAt?: string;
   title?: string;
   topic?: string;
-  cards?: { question: string; answer: string }[];
+  cards?: {
+    question: string;
+    answer: string;
+    heading?: string;
+    keyPoints?: string[];
+  }[];
   questions?: {
     question: string;
     options: string[];

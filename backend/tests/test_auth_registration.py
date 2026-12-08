@@ -7,12 +7,75 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.main import register, update_student_profile
+from app.main import _student_photo_available, register, update_student_profile
 from app.models import Base, User
 from app.schemas import RegisterInput, StudentProfileInput
 
 
 class RegistrationTests(unittest.TestCase):
+    def test_known_profile_photo_extension_skips_storage_probes(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(engine)
+        try:
+            with Session(engine) as db:
+                user = User(
+                    email="alex@example.com",
+                    name="Alex Morgan",
+                    password_salt="salt",
+                    password_hash="hash",
+                    profile_photo_extension=".webp",
+                )
+                db.add(user)
+                db.commit()
+
+                with (
+                    patch("app.main.storage.configured", return_value=True),
+                    patch("app.main.storage.download") as download,
+                ):
+                    self.assertTrue(_student_photo_available(user, db))
+
+                download.assert_not_called()
+        finally:
+            Base.metadata.drop_all(engine)
+            engine.dispose()
+
+    def test_legacy_profile_photo_extension_is_cached_from_storage_listing(self):
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(engine)
+        try:
+            with Session(engine) as db:
+                user = User(
+                    email="alex@example.com",
+                    name="Alex Morgan",
+                    password_salt="salt",
+                    password_hash="hash",
+                )
+                db.add(user)
+                db.commit()
+                photo_name = f"{user.id}.png"
+
+                with (
+                    patch("app.main.storage.configured", return_value=True),
+                    patch("app.main.storage.list_files", return_value=[{"name": photo_name}]) as list_files,
+                    patch("app.main.storage.download") as download,
+                ):
+                    self.assertTrue(_student_photo_available(user, db))
+
+                self.assertEqual(user.profile_photo_extension, ".png")
+                list_files.assert_called_once_with("profile-photos", str(user.id))
+                download.assert_not_called()
+        finally:
+            Base.metadata.drop_all(engine)
+            engine.dispose()
+
     def test_registration_persists_date_of_birth_and_gender(self):
         engine = create_engine(
             "sqlite://",
