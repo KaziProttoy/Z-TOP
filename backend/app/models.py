@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, Time
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):
@@ -60,6 +60,7 @@ class Course(Base):
     documents: Mapped[list[CourseDocument]] = relationship(back_populates="course", cascade="all, delete-orphan")
     decks: Mapped[list[FlashcardDeck]] = relationship(back_populates="course", cascade="all, delete-orphan")
     quizzes: Mapped[list[Quiz]] = relationship(back_populates="course", cascade="all, delete-orphan")
+    class_routines: Mapped[list[ClassRoutine]] = relationship(back_populates="course", cascade="all, delete-orphan")
 
 
 class CourseDocument(Base):
@@ -85,6 +86,18 @@ class Task(Base):
     owner: Mapped[User] = relationship(back_populates="tasks")
 
 
+class ClassRoutine(Base):
+    __tablename__ = "class_routines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+    weekday: Mapped[int] = mapped_column(Integer)
+    start_time: Mapped[time] = mapped_column(Time)
+    end_time: Mapped[time] = mapped_column(Time)
+    location: Mapped[str] = mapped_column(String(120), default="")
+    course: Mapped[Course] = relationship(back_populates="class_routines")
+
+
 class FlashcardDeck(Base):
     __tablename__ = "flashcard_decks"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -103,6 +116,7 @@ class Quiz(Base):
     title: Mapped[str] = mapped_column(String(160))
     questions_json: Mapped[str] = mapped_column(Text)
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     course: Mapped[Course] = relationship(back_populates="quizzes")
 

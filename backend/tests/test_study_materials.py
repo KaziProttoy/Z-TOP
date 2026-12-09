@@ -108,14 +108,25 @@ class StudyMaterialTests(unittest.TestCase):
         self.assertIsNotNone(self.db.get(FlashcardDeck, flashcards["id"]))
         self.assertIsNotNone(self.db.get(FlashcardDeck, summary["id"]))
 
+        answers = [question["correctIndex"] for question in quiz["questions"]]
+        answers[0] = (answers[0] + 1) % len(quiz["questions"][0]["options"])
         result = submit_quiz(
             quiz["id"],
-            QuizSubmission(answers=[question["correctIndex"] for question in quiz["questions"]]),
+            QuizSubmission(answers=answers),
             self.user,
             self.db,
         )
-        self.assertEqual(result["score"], 100)
-        self.assertEqual(self.db.get(Quiz, quiz["id"]).score, 100)
+        self.assertEqual(result["score"], 90)
+        self.assertEqual(result["answers"], answers)
+        self.db.expire_all()
+        saved_quiz = next(
+            material
+            for material in list_study_materials(self.course.id, self.user, self.db)
+            if material["id"] == quiz["id"]
+        )
+        self.assertEqual(saved_quiz["score"], 90)
+        self.assertEqual(saved_quiz["result"], result)
+        self.assertEqual(self.db.get(Quiz, quiz["id"]).result_json, json.dumps(result))
 
         self.assertEqual(
             delete_study_material(

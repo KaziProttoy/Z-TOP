@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
@@ -81,6 +81,40 @@ class TaskInput(BaseModel):
 class TaskUpdate(BaseModel):
     status: str | None = None
     title: str | None = None
+
+
+class ClassRoutineDayInput(BaseModel):
+    weekday: int = Field(ge=0, le=6)
+    start_time: time
+    end_time: time
+    location: str = Field(default="", max_length=120)
+
+    @field_validator("location")
+    @classmethod
+    def strip_location(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def validate_time_range(self) -> ClassRoutineInput:
+        if self.end_time <= self.start_time:
+            raise ValueError("Class end time must be after its start time")
+        return self
+
+
+class ClassRoutineInput(ClassRoutineDayInput):
+    course_id: int
+
+
+class ClassRoutineBatchInput(BaseModel):
+    course_id: int
+    entries: list[ClassRoutineDayInput] = Field(min_length=1, max_length=7)
+
+    @model_validator(mode="after")
+    def validate_unique_weekdays(self) -> ClassRoutineBatchInput:
+        weekdays = [entry.weekday for entry in self.entries]
+        if len(weekdays) != len(set(weekdays)):
+            raise ValueError("Each weekday can only be selected once")
+        return self
 
 
 class ChatInput(BaseModel):

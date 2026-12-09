@@ -57,7 +57,7 @@ import {
 } from "react";
 
 import { api, apiFile } from '@/lib/api';
-import type { Analytics, Asset, Citation, Course, Data, Doc, Message, OriginalFile, QuizResult, ReaderMaterial, StudentProfile, Task, User, View } from '@/lib/types';
+import type { Analytics, Asset, Citation, ClassRoutine, Course, Data, Doc, Message, OriginalFile, QuizResult, ReaderMaterial, StudentProfile, Task, User, View } from '@/lib/types';
 
 const nav: { label: View; icon: typeof LayoutDashboard }[] = [
   { label: "Overview", icon: LayoutDashboard },
@@ -68,6 +68,13 @@ const nav: { label: View; icon: typeof LayoutDashboard }[] = [
   { label: "Planner", icon: CalendarDays },
   { label: "Progress", icon: BarChart3 },
 ];
+const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const sortClassRoutines = (routines: ClassRoutine[]) =>
+  [...routines].sort(
+    (left, right) =>
+      left.weekday - right.weekday ||
+      left.startTime.localeCompare(right.startTime),
+  );
 const semesterCoursePalette = ["#075b5a", "#2b3e84", "#b94f2f", "#285c42"];
 const dateLabel = (value: string) =>
   new Date(value).toLocaleDateString("en-US", {
@@ -108,6 +115,12 @@ type ChatSessionSummary = {
   updatedAt: string;
 };
 
+type ClassRoutineDayDraft = {
+  startTime: string;
+  endTime: string;
+  location: string;
+};
+
 type SavedStudyMaterial = Asset & {
   id: number;
   kind: "flashcards" | "quiz" | "summary";
@@ -116,7 +129,23 @@ type SavedStudyMaterial = Asset & {
   courseId: number;
   courseCode: string;
   courseTitle: string;
-  score?: number | null;
+};
+
+type ReminderData = {
+  deadlines: {
+    id: number;
+    title: string;
+    daysUntil: number;
+    priority: string;
+  }[];
+  studyReminder: {
+    minutesToday: number;
+    minutesThisWeek: number;
+    dailyGoalMinutes: number;
+    daysSinceLastStudy: number | null;
+    message: string;
+    aiGenerated: boolean;
+  } | null;
 };
 
 type ReaderResizeDirection = "n" | "e" | "s" | "w" | "ne" | "nw" | "se" | "sw";
@@ -155,6 +184,13 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const profilePanelRef = useRef<HTMLDivElement>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [reminders, setReminders] = useState<ReminderData | null>(null);
+  const [reminderLoading, setReminderLoading] = useState(false);
+  const [reminderError, setReminderError] = useState("");
+  const [remindersFetchedAt, setRemindersFetchedAt] = useState(0);
+  const notificationPanelRef = useRef<HTMLDivElement>(null);
+  const reminderRequestId = useRef(0);
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(null);
   const [profileEditing, setProfileEditing] = useState(false);
@@ -199,6 +235,23 @@ export default function Home() {
   const [noteUploadFile, setNoteUploadFile] = useState<File | null>(null);
   const [taskModal, setTaskModal] = useState(false);
   const [planModal, setPlanModal] = useState(false);
+  const [classRoutineManagerOpen, setClassRoutineManagerOpen] = useState(false);
+  const [classRoutineEditorOpen, setClassRoutineEditorOpen] = useState(false);
+  const [classRoutineEditing, setClassRoutineEditing] = useState<ClassRoutine | null>(null);
+  const [classRoutines, setClassRoutines] = useState<ClassRoutine[]>([]);
+  const [classRoutineLoading, setClassRoutineLoading] = useState(false);
+  const [classRoutineError, setClassRoutineError] = useState("");
+  const [classRoutineSaving, setClassRoutineSaving] = useState(false);
+  const [deletingClassRoutineId, setDeletingClassRoutineId] = useState<number | null>(null);
+  const [classRoutineCourseId, setClassRoutineCourseId] = useState<number | "">("");
+  const [classRoutineWeekday, setClassRoutineWeekday] = useState(0);
+  const [classRoutineStartTime, setClassRoutineStartTime] = useState("");
+  const [classRoutineEndTime, setClassRoutineEndTime] = useState("");
+  const [classRoutineLocation, setClassRoutineLocation] = useState("");
+  const [classRoutineSelectedDays, setClassRoutineSelectedDays] = useState<number[]>([]);
+  const [classRoutineDayDetails, setClassRoutineDayDetails] = useState<
+    Record<number, ClassRoutineDayDraft>
+  >({});
   const [taskTitle, setTaskTitle] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [examDate, setExamDate] = useState("");
@@ -289,6 +342,40 @@ export default function Home() {
       setAnalyticsLoading(false);
     }
   }, [token]);
+
+  const loadReminders = useCallback(async () => {
+    if (!token) return;
+    const requestId = ++reminderRequestId.current;
+    setReminderLoading(true);
+    setReminderError("");
+    try {
+      const offsetMinutes = -new Date().getTimezoneOffset();
+      const result = await api<ReminderData>(
+        `/api/reminders?utc_offset_minutes=${offsetMinutes}`,
+        token,
+      );
+      if (requestId !== reminderRequestId.current) return;
+      setReminders(result);
+      setRemindersFetchedAt(Date.now());
+    } catch (reason) {
+      if (requestId === reminderRequestId.current) {
+        setReminderError(
+          reason instanceof Error ? reason.message : "Could not load reminders.",
+        );
+      }
+    } finally {
+      if (requestId === reminderRequestId.current) setReminderLoading(false);
+    }
+  }, [token]);
+
+  function resetReminders() {
+    reminderRequestId.current += 1;
+    setReminders(null);
+    setRemindersFetchedAt(0);
+    setReminderError("");
+    setReminderLoading(false);
+    setNotificationsOpen(false);
+  }
 
   useEffect(() => {
     localStorage.setItem("z-top-dark-mode", String(darkMode));
@@ -427,6 +514,34 @@ export default function Home() {
   }, [token]);
 
   useEffect(() => {
+    if (!token) return;
+
+    let cancelled = false;
+    const loadClassRoutines = async () => {
+      setClassRoutineLoading(true);
+      setClassRoutineError("");
+      try {
+        const routines = await api<ClassRoutine[]>("/api/class-routines", token);
+        if (!cancelled) setClassRoutines(sortClassRoutines(routines));
+      } catch (reason) {
+        if (!cancelled) {
+          setClassRoutines([]);
+          setClassRoutineError(
+            reason instanceof Error ? reason.message : "Could not load your class routine.",
+          );
+        }
+      } finally {
+        if (!cancelled) setClassRoutineLoading(false);
+      }
+    };
+    void loadClassRoutines();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  useEffect(() => {
     if (!readerMaterial) return;
     const interval = window.setInterval(() => {
       setReaderElapsedSeconds((elapsed) => elapsed + 1);
@@ -513,6 +628,23 @@ export default function Home() {
     };
   }, [profileOpen]);
 
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!notificationPanelRef.current?.contains(event.target as Node))
+        setNotificationsOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNotificationsOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [notificationsOpen]);
+
   const fail = (reason: unknown) =>
     setError(
       reason instanceof Error
@@ -551,6 +683,7 @@ export default function Home() {
         sessionStorage.setItem("z-top-token", result.token);
         localStorage.removeItem("z-top-token");
       }
+      resetReminders();
       setToken(result.token);
       setUser(result.user);
       await refresh(result.token);
@@ -604,6 +737,155 @@ export default function Home() {
       fail(reason);
     } finally {
       setBusy(false);
+    }
+  }
+
+  function openClassRoutineManager() {
+    setClassRoutineManagerOpen(true);
+  }
+
+  function openClassRoutineForm(routine?: ClassRoutine) {
+    setClassRoutineManagerOpen(false);
+    setClassRoutineEditing(routine ?? null);
+    setClassRoutineSelectedDays([]);
+    setClassRoutineDayDetails({});
+    setClassRoutineError("");
+    setClassRoutineCourseId(
+      routine?.courseId ?? (courseId || courses[0]?.id || ""),
+    );
+    setClassRoutineWeekday(
+      routine?.weekday ?? ((new Date().getDay() + 6) % 7),
+    );
+    setClassRoutineStartTime(routine?.startTime ?? "");
+    setClassRoutineEndTime(routine?.endTime ?? "");
+    setClassRoutineLocation(routine?.location ?? "");
+    setClassRoutineEditorOpen(true);
+  }
+
+  function toggleClassRoutineDay(weekday: number, selected: boolean) {
+    setClassRoutineSelectedDays((current) =>
+      selected
+        ? [...current, weekday].sort((left, right) => left - right)
+        : current.filter((day) => day !== weekday),
+    );
+    if (selected) {
+      setClassRoutineDayDetails((current) => ({
+        ...current,
+        [weekday]: current[weekday] ?? {
+          startTime: "",
+          endTime: "",
+          location: "",
+        },
+      }));
+    }
+  }
+
+  function updateClassRoutineDay(
+    weekday: number,
+    field: keyof ClassRoutineDayDraft,
+    value: string,
+  ) {
+    setClassRoutineDayDetails((current) => ({
+      ...current,
+      [weekday]: {
+        ...(current[weekday] ?? { startTime: "", endTime: "", location: "" }),
+        [field]: value,
+      },
+    }));
+  }
+
+  async function saveClassRoutine(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!classRoutineCourseId) return;
+    if (!classRoutineEditing && !classRoutineSelectedDays.length) {
+      setClassRoutineError("Select at least one class day.");
+      return;
+    }
+    const wasEditing = Boolean(classRoutineEditing);
+    setClassRoutineSaving(true);
+    setClassRoutineError("");
+    try {
+      const saved = classRoutineEditing
+        ? [
+            await api<ClassRoutine>(
+              `/api/class-routines/${classRoutineEditing.id}`,
+              token,
+              {
+                method: "PATCH",
+                body: JSON.stringify({
+                  course_id: classRoutineCourseId,
+                  weekday: classRoutineWeekday,
+                  start_time: classRoutineStartTime,
+                  end_time: classRoutineEndTime,
+                  location: classRoutineLocation,
+                }),
+              },
+            ),
+          ]
+        : await api<ClassRoutine[]>("/api/class-routines/batch", token, {
+            method: "POST",
+            body: JSON.stringify({
+              course_id: classRoutineCourseId,
+              entries: classRoutineSelectedDays.map((weekday) => ({
+                weekday,
+                start_time: classRoutineDayDetails[weekday].startTime,
+                end_time: classRoutineDayDetails[weekday].endTime,
+                location: classRoutineDayDetails[weekday].location,
+              })),
+            }),
+          });
+      setClassRoutines((current) =>
+        sortClassRoutines([
+          ...current.filter(
+            (routine) => !saved.some((item) => item.id === routine.id),
+          ),
+          ...saved,
+        ]),
+      );
+      setClassRoutineEditorOpen(false);
+      setClassRoutineEditing(null);
+      setClassRoutineSelectedDays([]);
+      setClassRoutineDayDetails({});
+      setClassRoutineManagerOpen(true);
+      setNotice(
+        wasEditing
+          ? "Class routine updated."
+          : `Class schedule added for ${classRoutineSelectedDays
+            .map((weekday) => weekdays[weekday])
+            .join(", ")}.`,
+      );
+    } catch (reason) {
+      setClassRoutineError(
+        reason instanceof Error ? reason.message : "The class schedule could not be saved.",
+      );
+      fail(reason);
+    } finally {
+      setClassRoutineSaving(false);
+    }
+  }
+
+  async function removeClassRoutine(routine: ClassRoutine) {
+    if (deletingClassRoutineId !== null) return;
+    if (
+      !window.confirm(
+        `Remove ${routine.courseCode} from your weekly class routine?`,
+      )
+    ) {
+      return;
+    }
+    setDeletingClassRoutineId(routine.id);
+    try {
+      await api(`/api/class-routines/${routine.id}`, token, {
+        method: "DELETE",
+      });
+      setClassRoutines((current) =>
+        current.filter((item) => item.id !== routine.id),
+      );
+      setNotice("Class removed from your weekly routine.");
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      setDeletingClassRoutineId(null);
     }
   }
 
@@ -1100,7 +1382,7 @@ export default function Home() {
     setStudyMaterials((materials) =>
       materials.map((material) =>
         material.kind === "quiz" && material.id === activeAsset.id
-          ? { ...material, score: result.score }
+          ? { ...material, score: result.score, result }
           : material,
       ),
     );
@@ -1336,6 +1618,15 @@ export default function Home() {
 
   function signOut() {
     setProfileOpen(false);
+    resetReminders();
+    setClassRoutineManagerOpen(false);
+    setClassRoutineEditorOpen(false);
+    setClassRoutineEditing(null);
+    setClassRoutines([]);
+    setClassRoutineLoading(false);
+    setClassRoutineError("");
+    setClassRoutineSelectedDays([]);
+    setClassRoutineDayDetails({});
     localStorage.removeItem("z-top-token");
     sessionStorage.removeItem("z-top-token");
     setToken("");
@@ -1763,6 +2054,9 @@ export default function Home() {
     (sum, item) => sum + item.quizAttempts,
     0,
   ) ?? 0;
+  const reminderCount =
+    (reminders?.deadlines.length ?? 0) +
+    (reminders?.studyReminder ? 1 : 0);
   const progressStudyMinutes = analytics?.studyMinutesWeek ?? 0;
   const progressChartMax = Math.max(
     60,
@@ -1875,18 +2169,135 @@ export default function Home() {
             >
               {darkMode ? <Sun size={15} /> : <Moon size={15} />}
             </button>
-            <button
-              className="notification-button"
-              type="button"
-              aria-label="Notifications"
-              title="Notifications"
-              onClick={() => {
-                setError("");
-                setNotice("You're all caught up.");
-              }}
-            >
-              <Bell size={18} />
-            </button>
+            <div className="notification-anchor" ref={notificationPanelRef}>
+              <button
+                className="notification-button"
+                type="button"
+                aria-label={`Reminders${reminderCount ? `, ${reminderCount} pending` : ""}`}
+                title="Reminders"
+                aria-haspopup="dialog"
+                aria-expanded={notificationsOpen}
+                aria-controls="notification-panel"
+                onClick={() => {
+                  const nextOpen = !notificationsOpen;
+                  setNotificationsOpen(nextOpen);
+                  if (
+                    nextOpen &&
+                    Date.now() - remindersFetchedAt > 5 * 60 * 1000
+                  ) {
+                    void loadReminders();
+                  }
+                }}
+              >
+                <Bell size={18} />
+                {reminderCount > 0 && (
+                  <span className="notification-badge" aria-hidden="true">
+                    {reminderCount > 9 ? "9+" : reminderCount}
+                  </span>
+                )}
+              </button>
+              {notificationsOpen && (
+                <section
+                  className="notification-panel"
+                  id="notification-panel"
+                  role="dialog"
+                  aria-label="Reminders"
+                >
+                  <div className="notification-panel-heading">
+                    <div>
+                      <p className="eyebrow">YOUR REMINDERS</p>
+                      <h2>Notifications</h2>
+                    </div>
+                    <button
+                      type="button"
+                      className="notification-close"
+                      aria-label="Close reminders"
+                      onClick={() => setNotificationsOpen(false)}
+                    >
+                      <X size={17} />
+                    </button>
+                  </div>
+                  {reminderLoading ? (
+                    <p className="notification-state">Checking your deadlines and study activity…</p>
+                  ) : reminderError ? (
+                    <div className="notification-state notification-error" role="alert">
+                      <p>{reminderError}</p>
+                      <button type="button" onClick={() => void loadReminders()}>
+                        Try again
+                      </button>
+                    </div>
+                  ) : reminders ? (
+                    <>
+                      <section className="notification-section">
+                        <p className="notification-section-title">
+                          <CalendarDays size={14} /> Upcoming deadlines
+                        </p>
+                        {reminders.deadlines.length ? (
+                          reminders.deadlines.map((deadline) => {
+                            const dueLabel =
+                              deadline.daysUntil < 0
+                                ? `${Math.abs(deadline.daysUntil)} ${Math.abs(deadline.daysUntil) === 1 ? "day" : "days"} overdue`
+                                : deadline.daysUntil === 0
+                                  ? "Due today"
+                                  : deadline.daysUntil === 1
+                                    ? "Due tomorrow"
+                                    : `Due in ${deadline.daysUntil} days`;
+                            return (
+                              <button
+                                className="notification-deadline"
+                                type="button"
+                                key={deadline.id}
+                                onClick={() => {
+                                  setNotificationsOpen(false);
+                                  openView("Planner");
+                                }}
+                              >
+                                <span className="notification-deadline-copy">
+                                  <strong>{deadline.title}</strong>
+                                  <small>{dueLabel} · {deadline.priority.toLowerCase()} priority</small>
+                                </span>
+                                <ChevronRight size={15} />
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <p className="notification-muted">No deadlines due in the next 7 days.</p>
+                        )}
+                      </section>
+                      {reminders.studyReminder && (
+                        <section className="notification-study">
+                          <p className="notification-section-title">
+                            <Sparkles size={14} />
+                            {reminders.studyReminder.aiGenerated ? "AI study nudge" : "Study nudge"}
+                          </p>
+                          <p>{reminders.studyReminder.message}</p>
+                          <small>
+                            {reminders.studyReminder.minutesToday} / {reminders.studyReminder.dailyGoalMinutes} min today
+                            {" · "}
+                            {reminders.studyReminder.minutesThisWeek} min this week
+                          </small>
+                          <button
+                            type="button"
+                            className="notification-action"
+                            onClick={() => {
+                              setNotificationsOpen(false);
+                              openView("Progress");
+                            }}
+                          >
+                            View study progress <ArrowUpRight size={14} />
+                          </button>
+                        </section>
+                      )}
+                      {!reminders.deadlines.length && !reminders.studyReminder && (
+                        <p className="notification-state">You’re all caught up. Keep up the good work!</p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="notification-state">Reminders are not available yet.</p>
+                  )}
+                </section>
+              )}
+            </div>
             <div className="today-label">
               <Clock3 size={15} />
               <span className="today-date-time">
@@ -2682,101 +3093,64 @@ export default function Home() {
                   </section>
                 </div>
                 <section
-                  className="panel focus-panel study-progress-panel"
-                  aria-label="Course study progress"
+                  className="panel focus-panel routine-panel"
+                  aria-label="Weekly class routine"
                 >
-                  <div className="focus-panel-top">
-                    <p className="eyebrow focus-eyebrow">
-                      <BarChart3 size={15} aria-hidden="true" />
-                      COURSE PROGRESS
-                    </p>
-                    <span className="focus-status">
-                      {courses.length} {courses.length === 1 ? "course" : "courses"}
-                    </span>
-                  </div>
-                  <h2>Study progress</h2>
-                  <p className="focus-copy">
-                    Quiz averages and study time for each course.
-                  </p>
-                  {analyticsLoading ? (
-                    <div className="study-progress-state" role="status">
-                      <LoaderCircle className="spin" size={18} />
-                      Loading course progress...
+                  <section className="study-routine" aria-label="Weekly schedule">
+                    <div className="study-routine-heading">
+                      <div>
+                        <p className="study-routine-eyebrow">WEEKLY CLASS ROUTINE</p>
+                        <span>Classes that repeat each week</span>
+                      </div>
+                      <button
+                        className="study-routine-action"
+                        type="button"
+                        onClick={openClassRoutineManager}
+                      >
+                        {classRoutines.length ? <Pencil size={13} /> : <Plus size={14} />}
+                        {classRoutines.length ? "Edit routine" : "Set routine"}
+                      </button>
                     </div>
-                  ) : analytics ? (
-                    courses.length ? (
-                      <div className="study-progress-list">
-                        {courses.map((course) => {
-                          const courseStats = analytics.courses.find(
-                            (item) => item.id === course.id,
+                    {classRoutineLoading ? (
+                      <p className="study-routine-state" role="status">
+                        Loading your routine…
+                      </p>
+                    ) : classRoutineError ? (
+                      <p className="study-routine-state study-routine-error" role="alert">
+                        {classRoutineError}
+                      </p>
+                    ) : classRoutines.length ? (
+                      <div className="study-routine-list">
+                        {weekdays.map((day, weekday) => {
+                          const meetings = classRoutines.filter(
+                            (routine) => routine.weekday === weekday,
                           );
-                          const averageScore = courseStats?.averageScore ?? null;
-                          const score = averageScore === null
-                            ? 0
-                            : Math.max(0, Math.min(100, Math.round(averageScore)));
-                          const studyMinutes = courseStats?.studyMinutes ?? 0;
-                          const quizAttempts = courseStats?.quizAttempts ?? 0;
+                          if (!meetings.length) return null;
 
                           return (
-                            <article
-                              className="study-progress-course"
-                              key={course.id}
-                            >
-                              <div className="study-progress-heading">
-                                <div>
-                                  <strong>{course.code}</strong>
-                                  <span title={course.title}>{course.title}</span>
-                                </div>
-                                <strong className="study-progress-score">
-                                  {averageScore === null ? "—" : `${score}%`}
-                                </strong>
+                            <div className="study-routine-day" key={day}>
+                              <span className="study-routine-day-label">{day.slice(0, 3)}</span>
+                              <div className="study-routine-meetings">
+                                {meetings.map((routine) => (
+                                  <div className="study-routine-meeting" key={routine.id}>
+                                    <strong title={routine.courseTitle}>{routine.courseCode}</strong>
+                                    <span>
+                                      {routine.startTime}–{routine.endTime}
+                                      {routine.location ? ` · ${routine.location}` : ""}
+                                    </span>
+                                  </div>
+                                ))}
                               </div>
-                              <div
-                                className="study-progress-track"
-                                role="progressbar"
-                                aria-label={`${course.code} average quiz score`}
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={score}
-                                aria-valuetext={
-                                  averageScore === null
-                                    ? "No quiz scores yet"
-                                    : `${score}% average quiz score`
-                                }
-                              >
-                                <span style={{ width: `${score}%` }} />
-                              </div>
-                              <div className="study-progress-meta">
-                                <span>
-                                  {averageScore === null
-                                    ? "No quiz scores yet"
-                                    : `${quizAttempts} ${quizAttempts === 1 ? "quiz" : "quizzes"}`}
-                                </span>
-                                <span>
-                                  {studyMinutes} min studied
-                                </span>
-                              </div>
-                            </article>
+                            </div>
                           );
                         })}
                       </div>
                     ) : (
-                      <div className="study-progress-state">
-                        Add a course to start tracking your progress.
-                      </div>
-                    )
-                  ) : (
-                    <div className="study-progress-state">
-                      <span>Course progress couldn&apos;t be loaded.</span>
-                      <button
-                        className="text-button"
-                        type="button"
-                        onClick={() => void loadAnalytics()}
-                      >
-                        Try again
-                      </button>
-                    </div>
-                  )}
+                      <p className="study-routine-state">
+                        Your weekly classes will appear here once you set your routine.
+                      </p>
+                    )}
+                  </section>
                 </section>
               </div>
             </>
@@ -4630,6 +5004,260 @@ export default function Home() {
           </form>
         </Modal>
       )}
+      {classRoutineManagerOpen && (
+        <Modal
+          title="Weekly class routine"
+          close={() => setClassRoutineManagerOpen(false)}
+        >
+          <div className="class-routine-manager">
+            <p className="muted">
+              These classes repeat every week. Add a course first if you haven’t created one yet.
+            </p>
+            {classRoutineLoading ? (
+              <p className="class-routine-manager-state" role="status">
+                Loading your routine…
+              </p>
+            ) : classRoutineError ? (
+              <p className="class-routine-manager-state class-routine-manager-error" role="alert">
+                {classRoutineError}
+              </p>
+            ) : classRoutines.length ? (
+              <div className="class-routine-manager-list">
+                {classRoutines.map((routine) => (
+                  <article className="class-routine-manager-entry" key={routine.id}>
+                    <div>
+                      <strong>{routine.courseCode} · {routine.courseTitle}</strong>
+                      <span>
+                        {weekdays[routine.weekday]} · {routine.startTime}–{routine.endTime}
+                        {routine.location ? ` · ${routine.location}` : ""}
+                      </span>
+                    </div>
+                    <div className="class-routine-manager-actions">
+                      <button
+                        type="button"
+                        aria-label={`Edit ${routine.courseCode} class`}
+                        onClick={() => openClassRoutineForm(routine)}
+                      >
+                        <Pencil size={14} />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${routine.courseCode} class`}
+                        disabled={deletingClassRoutineId === routine.id}
+                        onClick={() => void removeClassRoutine(routine)}
+                      >
+                        {deletingClassRoutineId === routine.id ? (
+                          <LoaderCircle className="spin" size={14} />
+                        ) : (
+                          <Trash2 size={14} />
+                        )}
+                        Remove
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className="class-routine-manager-state">
+                No classes yet. Add your first class to build your weekly routine.
+              </p>
+            )}
+            <button
+              className="button button-dark modal-submit"
+              type="button"
+              disabled={!courses.length || classRoutineLoading}
+              onClick={() => openClassRoutineForm()}
+            >
+              <Plus size={16} />
+              Add class schedule
+            </button>
+          </div>
+        </Modal>
+      )}
+      {classRoutineEditorOpen && (
+        <Modal
+          title={classRoutineEditing ? "Edit class" : "Add class schedule"}
+          close={() => {
+            if (!classRoutineSaving) {
+              setClassRoutineEditorOpen(false);
+              setClassRoutineEditing(null);
+              setClassRoutineSelectedDays([]);
+              setClassRoutineDayDetails({});
+              setClassRoutineManagerOpen(true);
+            }
+          }}
+        >
+          <form className="stack-form" onSubmit={saveClassRoutine}>
+            <label>
+              Course
+              <select
+                required
+                value={classRoutineCourseId}
+                onChange={(event) =>
+                  setClassRoutineCourseId(Number(event.target.value) || "")
+                }
+              >
+                <option value="">Choose a course</option>
+                {courses.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.code} — {item.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {classRoutineEditing ? (
+              <>
+                <label>
+                  Day of the week
+                  <select
+                    required
+                    value={classRoutineWeekday}
+                    onChange={(event) =>
+                      setClassRoutineWeekday(Number(event.target.value))
+                    }
+                  >
+                    {weekdays.map((day, index) => (
+                      <option key={day} value={index}>{day}</option>
+                    ))}
+                  </select>
+                </label>
+                <div className="class-routine-time-fields">
+                  <label>
+                    Starts
+                    <input
+                      required
+                      type="time"
+                      value={classRoutineStartTime}
+                      onChange={(event) => setClassRoutineStartTime(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Ends
+                    <input
+                      required
+                      type="time"
+                      value={classRoutineEndTime}
+                      onChange={(event) => setClassRoutineEndTime(event.target.value)}
+                    />
+                  </label>
+                </div>
+                <label>
+                  Room or location <span className="muted">(optional)</span>
+                  <input
+                    maxLength={120}
+                    value={classRoutineLocation}
+                    onChange={(event) => setClassRoutineLocation(event.target.value)}
+                    placeholder="Room 204"
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <fieldset className="class-routine-day-selector">
+                  <legend>Class days</legend>
+                  <div className="class-routine-day-options">
+                    {weekdays.map((day, index) => {
+                      const selected = classRoutineSelectedDays.includes(index);
+                      return (
+                        <label
+                          className={`class-routine-day-option ${selected ? "selected" : ""}`}
+                          key={day}
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label={day}
+                            checked={selected}
+                            onChange={(event) =>
+                              toggleClassRoutineDay(index, event.target.checked)
+                            }
+                          />
+                          <span>{day.slice(0, 3)}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p>Select every day this course meets. Set the time and room separately for each day.</p>
+                </fieldset>
+                {classRoutineSelectedDays.length ? (
+                  <div className="class-routine-day-fields">
+                    {classRoutineSelectedDays.map((weekday) => {
+                      const details = classRoutineDayDetails[weekday] ?? {
+                        startTime: "",
+                        endTime: "",
+                        location: "",
+                      };
+                      return (
+                        <section className="class-routine-day-field" key={weekday}>
+                          <h3>{weekdays[weekday]}</h3>
+                          <div className="class-routine-time-fields">
+                            <label>
+                              Starts
+                              <input
+                                required
+                                type="time"
+                                value={details.startTime}
+                                onChange={(event) =>
+                                  updateClassRoutineDay(weekday, "startTime", event.target.value)
+                                }
+                              />
+                            </label>
+                            <label>
+                              Ends
+                              <input
+                                required
+                                type="time"
+                                value={details.endTime}
+                                onChange={(event) =>
+                                  updateClassRoutineDay(weekday, "endTime", event.target.value)
+                                }
+                              />
+                            </label>
+                          </div>
+                          <label>
+                            Room or location <span className="muted">(optional)</span>
+                            <input
+                              maxLength={120}
+                              value={details.location}
+                              onChange={(event) =>
+                                updateClassRoutineDay(weekday, "location", event.target.value)
+                              }
+                              placeholder="Room 204"
+                            />
+                          </label>
+                        </section>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="class-routine-select-prompt">Select one or more days to set their class details.</p>
+                )}
+              </>
+            )}
+            {classRoutineError && (
+              <p className="class-routine-manager-state class-routine-manager-error" role="alert">
+                {classRoutineError}
+              </p>
+            )}
+            <button
+              className="button button-dark modal-submit"
+              type="submit"
+              disabled={
+                classRoutineSaving ||
+                !classRoutineCourseId ||
+                (!classRoutineEditing && !classRoutineSelectedDays.length)
+              }
+            >
+              {classRoutineSaving ? (
+                <LoaderCircle className="spin" size={16} />
+              ) : (
+                <Check size={16} />
+              )}
+              {classRoutineEditing ? "Save changes" : "Add to routine"}
+            </button>
+          </form>
+        </Modal>
+      )}
       {planModal && (
         <Modal title="Plan for an exam" close={() => setPlanModal(false)}>
           <form className="stack-form" onSubmit={createStudyPlan}>
@@ -5039,8 +5667,14 @@ function StudyResult({
   mode: "flashcards" | "quiz" | "summary";
   onSubmitQuiz: (answers: number[]) => Promise<QuizResult>;
 }) {
-  const [selections, setSelections] = useState<Record<number, number>>({});
-  const [quizResult, setQuizResult] = useState<QuizResult | null>(null);
+  const [selections, setSelections] = useState<Record<number, number>>(() =>
+    Object.fromEntries(
+      (asset.result?.answers ?? []).map((answer, index) => [index, answer]),
+    ),
+  );
+  const [quizResult, setQuizResult] = useState<QuizResult | null>(
+    asset.result ?? null,
+  );
   const [quizSubmitting, setQuizSubmitting] = useState(false);
   const [quizError, setQuizError] = useState("");
   async function submitQuiz() {
@@ -5087,6 +5721,11 @@ function StudyResult({
       <div className="study-result">
         <p className="eyebrow">PRACTICE QUIZ</p>
         <h3>{asset.title ?? "Course review"}</h3>
+        {!quizResult && asset.score != null && (
+          <div className="quiz-score">
+            Previous score <strong>{Math.round(asset.score)}%</strong>
+          </div>
+        )}
         {quizResult && (
           <div className="quiz-score">
             {quizResult.correct} / {quizResult.total} correct{" "}

@@ -62,6 +62,16 @@ export type Task = {
   priority: "LOW" | "MEDIUM" | "HIGH";
   courseId: number | null;
 };
+export type ClassRoutine = {
+  id: number;
+  courseId: number;
+  courseCode: string;
+  courseTitle: string;
+  weekday: number;
+  startTime: string;
+  endTime: string;
+  location: string;
+};
 export type Data = {
   courses: Course[];
   tasks: Task[];
@@ -105,11 +115,14 @@ export type Asset = {
     correctIndex: number;
     explanation: string;
   }[];
+  score?: number | null;
+  result?: QuizResult | null;
 };
 export type QuizResult = {
   score: number;
   correct: number;
   total: number;
+  answers: number[];
   results: { isCorrect: boolean; correctIndex: number; explanation: string }[];
 };
 export type Analytics = {

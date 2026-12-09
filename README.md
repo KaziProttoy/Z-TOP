@@ -13,6 +13,7 @@ The application has a **Next.js frontend** and a **FastAPI backend**. Student ac
 - **Z-Chat** — Ask questions about a course. Relevant passages are retrieved from the uploaded materials and returned with file/page citations. General-chat conversations are saved to the signed-in account and support broader questions, image attachments, and optional course context.
 - **Study tools** — Generate 10 flashcards and 10 multiple-choice practice questions from selected course documents, plus key takeaways covering the complete selected material. New flashcards and takeaways use concise answers, descriptive headings, and key-point bullets. Repeat generations rotate their review focus and use recent saved sets to reduce repetition. Study history lists every saved format across all courses, regardless of the active course or selected source files; choosing a set switches to its course. New quiz/flashcard/takeaway actions clear only the current view; generated sets and quiz scores remain in history until the selected set is deleted. Older saved sets remain readable and are not rewritten. Extractive fallbacks are used when the language-model service is unavailable.
 - **Syllabus and deadline extraction** — Upload a syllabus to identify explicit academic deadlines and add them to the planner.
+- **Weekly class routine** — View recurring course meetings by weekday in the Overview routine card. Add a course across multiple weekdays with separate times and rooms for each day, then edit or remove classes from the routine manager.
 - **Study planner** — Create a study schedule based on a course, exam date, available study hours, existing workload, and available quiz-score history.
 - **Tasks and study tracking** — Add and update tasks, log study sessions, and view study-time analytics.
 
@@ -166,6 +167,9 @@ All routes below are under the `/api` prefix. Except for the health check and re
 | GET, POST | `/courses` | List or create courses |
 | GET, POST | `/tasks` | List or create tasks |
 | PATCH | `/tasks/{task_id}` | Update a task |
+| GET, POST | `/class-routines` | List or add recurring weekly classes |
+| POST | `/class-routines/batch` | Add one course to multiple weekdays with per-day times and locations |
+| PATCH, DELETE | `/class-routines/{routine_id}` | Update or remove a class from the weekly routine |
 | POST | `/courses/{course_id}/documents` | Upload course material |
 | GET | `/courses/{course_id}/documents` | List course documents |
 | GET | `/courses/{course_id}/documents/{document_id}` | Read extracted document pages |
@@ -188,6 +192,7 @@ All routes below are under the `/api` prefix. Except for the health check and re
 | POST | `/courses/{course_id}/syllabus` | Upload a syllabus and extract deadlines |
 | POST | `/plans` | Generate a study plan |
 | GET | `/analytics` | Study-time and quiz analytics |
+| GET | `/reminders` | Upcoming deadlines and AI-assisted study nudges |
 | POST | `/study-sessions` | Log a study session |
 
 For request schemas, response examples, and interactive testing on the deployed service, open `https://<your-backend-domain>/docs`. For local development only, the docs are available at `http://localhost:8000/docs`.

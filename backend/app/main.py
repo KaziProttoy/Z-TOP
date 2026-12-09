@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -81,8 +81,8 @@ engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} i
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-from .models import Base, ChatMessage, ChatSession, Course, CourseDocument, FlashcardDeck, GeneralChatMessage, GeneralChatSession, Quiz, StudentProfile, StudySession, Task, User
-from .schemas import ChatInput, ChatTurnInput, CourseInput, GeneralChatInput, GeneralChatSessionInput, LoginInput, PlanInput, QuizSubmission, RegisterInput, StudentProfileInput, StudyInput, StudySourcesInput, TaskInput, TaskUpdate
+from .models import Base, ChatMessage, ChatSession, ClassRoutine, Course, CourseDocument, FlashcardDeck, GeneralChatMessage, GeneralChatSession, Quiz, StudentProfile, StudySession, Task, User
+from .schemas import ChatInput, ChatTurnInput, ClassRoutineBatchInput, ClassRoutineInput, CourseInput, GeneralChatInput, GeneralChatSessionInput, LoginInput, PlanInput, QuizSubmission, RegisterInput, StudentProfileInput, StudyInput, StudySourcesInput, TaskInput, TaskUpdate
 
 app = FastAPI(title="Z-Top API", version="1.0.0")
 app.add_middleware(
@@ -137,6 +137,11 @@ with engine.begin() as connection:
         connection.exec_driver_sql(
             "ALTER TABLE flashcard_decks ADD COLUMN kind VARCHAR(20) NOT NULL DEFAULT 'flashcards'"
         )
+    quiz_columns = {column["name"] for column in inspect(connection).get_columns("quizzes")}
+    if "result_json" not in quiz_columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE quizzes ADD COLUMN result_json TEXT NULL"
+        )
 
 
 def get_db():
@@ -186,6 +191,19 @@ def _course(db: Session, course_id: int, user_id: int) -> Course:
 
 def _task_json(task: Task) -> dict[str, Any]:
     return {"id": task.id, "title": task.title, "dueDate": task.due_date.isoformat(), "status": task.status, "priority": task.priority, "courseId": task.course_id}
+
+
+def _class_routine_json(routine: ClassRoutine, course: Course) -> dict[str, Any]:
+    return {
+        "id": routine.id,
+        "courseId": course.id,
+        "courseCode": course.code,
+        "courseTitle": course.title,
+        "weekday": routine.weekday,
+        "startTime": routine.start_time.strftime("%H:%M"),
+        "endTime": routine.end_time.strftime("%H:%M"),
+        "location": routine.location,
+    }
 
 
 def _course_json(course: Course, deck_count: int, quiz_count: int) -> dict[str, Any]:
@@ -614,6 +632,151 @@ def delete_task(task_id: int, user: User = Depends(current_user), db: Session = 
         raise HTTPException(status_code=404, detail="Task not found")
     db.delete(task)
     db.commit()
+
+
+def _ensure_class_routine_has_no_conflict(
+    db: Session,
+    owner_id: int,
+    weekday: int,
+    start_time: time,
+    end_time: time,
+    exclude_id: int | None = None,
+) -> None:
+    query = select(ClassRoutine.id).where(
+        ClassRoutine.owner_id == owner_id,
+        ClassRoutine.weekday == weekday,
+        ClassRoutine.start_time < end_time,
+        ClassRoutine.end_time > start_time,
+    )
+    if exclude_id is not None:
+        query = query.where(ClassRoutine.id != exclude_id)
+    if db.scalar(query.limit(1)) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This class overlaps another class in your routine",
+        )
+
+
+@app.get("/api/class-routines")
+def list_class_routines(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(ClassRoutine, Course)
+        .join(Course, ClassRoutine.course_id == Course.id)
+        .where(ClassRoutine.owner_id == user.id, Course.owner_id == user.id)
+        .order_by(ClassRoutine.weekday, ClassRoutine.start_time, ClassRoutine.id)
+    )
+    return [_class_routine_json(routine, course) for routine, course in rows]
+
+
+@app.post("/api/class-routines", status_code=201)
+def create_class_routine(
+    payload: ClassRoutineInput,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    course = _course(db, payload.course_id, user.id)
+    _ensure_class_routine_has_no_conflict(
+        db,
+        user.id,
+        payload.weekday,
+        payload.start_time,
+        payload.end_time,
+    )
+    routine = ClassRoutine(
+        owner_id=user.id,
+        course_id=course.id,
+        weekday=payload.weekday,
+        start_time=payload.start_time,
+        end_time=payload.end_time,
+        location=payload.location,
+    )
+    db.add(routine)
+    db.commit()
+    db.refresh(routine)
+    return _class_routine_json(routine, course)
+
+
+@app.post("/api/class-routines/batch", status_code=201)
+def create_class_routine_batch(
+    payload: ClassRoutineBatchInput,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    course = _course(db, payload.course_id, user.id)
+    for entry in payload.entries:
+        _ensure_class_routine_has_no_conflict(
+            db,
+            user.id,
+            entry.weekday,
+            entry.start_time,
+            entry.end_time,
+        )
+    routines = [
+        ClassRoutine(
+            owner_id=user.id,
+            course_id=course.id,
+            weekday=entry.weekday,
+            start_time=entry.start_time,
+            end_time=entry.end_time,
+            location=entry.location,
+        )
+        for entry in payload.entries
+    ]
+    db.add_all(routines)
+    db.commit()
+    return [_class_routine_json(routine, course) for routine in routines]
+
+
+@app.patch("/api/class-routines/{routine_id}")
+def update_class_routine(
+    routine_id: int,
+    payload: ClassRoutineInput,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    routine = db.scalar(
+        select(ClassRoutine).where(
+            ClassRoutine.id == routine_id,
+            ClassRoutine.owner_id == user.id,
+        )
+    )
+    if routine is None:
+        raise HTTPException(status_code=404, detail="Class routine entry not found")
+    course = _course(db, payload.course_id, user.id)
+    _ensure_class_routine_has_no_conflict(
+        db,
+        user.id,
+        payload.weekday,
+        payload.start_time,
+        payload.end_time,
+        exclude_id=routine.id,
+    )
+    routine.course_id = course.id
+    routine.weekday = payload.weekday
+    routine.start_time = payload.start_time
+    routine.end_time = payload.end_time
+    routine.location = payload.location
+    db.commit()
+    return _class_routine_json(routine, course)
+
+
+@app.delete("/api/class-routines/{routine_id}")
+def delete_class_routine(
+    routine_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    routine = db.scalar(
+        select(ClassRoutine).where(
+            ClassRoutine.id == routine_id,
+            ClassRoutine.owner_id == user.id,
+        )
+    )
+    if routine is None:
+        raise HTTPException(status_code=404, detail="Class routine entry not found")
+    db.delete(routine)
+    db.commit()
+    return {"deleted": True}
 
 
 @app.post("/api/courses/{course_id}/documents", status_code=201)
@@ -1584,6 +1747,7 @@ def list_study_materials(course_id: int, user: User = Depends(current_user), db:
                 "title": quiz.title,
                 "questions": json.loads(quiz.questions_json),
                 "score": quiz.score,
+                "result": json.loads(quiz.result_json) if quiz.result_json else None,
                 "createdAt": quiz.created_at.isoformat(),
             }
         )
@@ -1623,6 +1787,7 @@ def list_all_study_materials(user: User = Depends(current_user), db: Session = D
                 "title": quiz.title,
                 "questions": json.loads(quiz.questions_json),
                 "score": quiz.score,
+                "result": json.loads(quiz.result_json) if quiz.result_json else None,
                 "createdAt": quiz.created_at.isoformat(),
                 "courseId": course.id,
                 "courseCode": course.code,
@@ -1906,9 +2071,17 @@ def submit_quiz(quiz_id: int, payload: QuizSubmission, user: User = Depends(curr
         raise HTTPException(status_code=422, detail="An answer selection is invalid")
     correct = sum(answer == question["correctIndex"] for answer, question in zip(payload.answers, questions))
     quiz.score = correct * 100 / len(questions) if questions else 0
-    db.commit()
     results = [{"isCorrect": answer == question["correctIndex"], "correctIndex": question["correctIndex"], "explanation": question["explanation"]} for answer, question in zip(payload.answers, questions)]
-    return {"score": quiz.score, "correct": correct, "total": len(questions), "results": results}
+    result = {
+        "score": quiz.score,
+        "correct": correct,
+        "total": len(questions),
+        "answers": payload.answers,
+        "results": results,
+    }
+    quiz.result_json = json.dumps(result)
+    db.commit()
+    return result
 
 
 @app.post("/api/courses/{course_id}/summary")
@@ -2162,6 +2335,113 @@ def analytics(user: User = Depends(current_user), db: Session = Depends(get_db))
         day = today - timedelta(days=day_offset)
         daily.append({"date": day.isoformat(), "minutes": sum(session.minutes for session in sessions if session.studied_at.date() == day)})
     return {"courses": course_stats, "streakDays": streak, "studyMinutesTotal": sum(session.minutes for session in sessions), "studyMinutesWeek": sum(item["minutes"] for item in daily), "dailyStudy": daily}
+
+
+@app.get("/api/reminders")
+def get_reminders(
+    utc_offset_minutes: int = Query(default=0, ge=-720, le=840),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    local_timezone = timezone(timedelta(minutes=utc_offset_minutes))
+    now_utc = datetime.now(timezone.utc)
+    today = now_utc.astimezone(local_timezone).date()
+    now_utc_naive = now_utc.replace(tzinfo=None)
+    week_start = datetime.combine(
+        today - timedelta(days=6),
+        time.min,
+        tzinfo=local_timezone,
+    ).astimezone(timezone.utc).replace(tzinfo=None)
+
+    def as_local(value: datetime) -> datetime:
+        aware_value = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return aware_value.astimezone(local_timezone)
+
+    deadlines = []
+    for task in db.scalars(
+        select(Task).where(Task.owner_id == user.id, Task.status != "COMPLETED")
+    ):
+        days_until = (as_local(task.due_date).date() - today).days
+        if days_until <= 7:
+            deadlines.append({
+                "id": task.id,
+                "title": task.title,
+                "daysUntil": days_until,
+                "priority": task.priority,
+            })
+    deadlines.sort(key=lambda item: (item["daysUntil"], item["title"].casefold()))
+
+    recent_sessions = list(db.scalars(
+        select(StudySession).where(
+            StudySession.owner_id == user.id,
+            StudySession.studied_at >= week_start,
+            StudySession.studied_at <= now_utc_naive,
+        )
+    ))
+    minutes_today = sum(
+        session.minutes
+        for session in recent_sessions
+        if as_local(session.studied_at).date() == today
+    )
+    minutes_this_week = sum(session.minutes for session in recent_sessions)
+    latest_study = db.scalar(
+        select(StudySession.studied_at)
+        .where(StudySession.owner_id == user.id)
+        .order_by(StudySession.studied_at.desc())
+        .limit(1)
+    )
+    days_since_last_study = (
+        (today - as_local(latest_study).date()).days if latest_study else None
+    )
+
+    study_reminder = None
+    daily_goal_minutes = 30
+    if minutes_today < daily_goal_minutes:
+        if minutes_today == 0:
+            fallback_message = (
+                "No study time is logged today. Try one focused 25-minute session to get started."
+            )
+        else:
+            fallback_message = (
+                f"You've logged {minutes_today} minutes today. Try a focused session to reach "
+                f"your {daily_goal_minutes}-minute daily goal."
+            )
+        message = fallback_message
+        ai_generated = False
+        if ai.groq_ready():
+            schema = {
+                "type": "object",
+                "properties": {"message": {"type": "string"}},
+                "required": ["message"],
+            }
+            prompt = (
+                "Write one short, supportive, non-judgmental study reminder for a university "
+                "student. Use only these anonymized activity totals; do not invent deadlines, "
+                "courses, or personal details. Suggest a small next step, ideally a focused "
+                "25-minute session. Keep it under 35 words.\n"
+                f"Minutes studied today: {minutes_today} of {daily_goal_minutes}.\n"
+                f"Minutes studied in the last seven days: {minutes_this_week}.\n"
+                f"Days since last logged study: "
+                f"{days_since_last_study if days_since_last_study is not None else 'no study logged yet'}.\n"
+                f"Upcoming or overdue deadlines: {len(deadlines)}."
+            )
+            try:
+                suggestion = ai.generate_json(prompt, schema).get("message")
+                if isinstance(suggestion, str) and suggestion.strip():
+                    message = " ".join(suggestion.split())[:280]
+                    ai_generated = True
+            except Exception:
+                logger.exception("AI study reminder generation failed for user %s", user.id)
+        study_reminder = {
+            "minutesToday": minutes_today,
+            "minutesThisWeek": minutes_this_week,
+            "dailyGoalMinutes": daily_goal_minutes,
+            "daysSinceLastStudy": days_since_last_study,
+            "message": message,
+            "aiGenerated": ai_generated,
+        }
+
+    return {"deadlines": deadlines, "studyReminder": study_reminder}
 
 
 @app.post("/api/study-sessions", status_code=201)
