@@ -9,9 +9,9 @@ The application has a **Next.js frontend** and a **FastAPI backend**. Student ac
 - **Student accounts** — Register and sign in with an email and password. API routes use signed bearer tokens.
 - **Student profile** — Manage personal and education details, plus a profile photo.
 - **Course workspace** — Create courses and keep each course's learning materials together.
-- **Document reader and uploads** — Upload PDF, DOCX, TXT, Markdown, and common raster-image files. The backend extracts text and keeps page information for course materials.
-- **Z-Chat** — Ask questions about a course. Relevant passages are retrieved from the uploaded materials and returned with file/page citations. A separate general-chat mode supports broader study questions and optional course context.
-- **Study tools** — Generate flashcards, multiple-choice practice questions, and key takeaways from selected course documents. Extractive fallbacks are used when the language-model service is unavailable.
+- **Document reader and uploads** — Upload PDF, DOCX, PPTX, TXT, Markdown, and common raster-image files. The reader can be resized from any edge or corner, or expanded to fullscreen. PDFs open with thumbnails hidden to give the page more room; use the PDF toolbar to show or hide thumbnails and adjust zoom. PowerPoint files render as original slides in the browser, while extracted slide text remains available as a fallback and for study tools.
+- **Z-Chat** — Ask questions about a course. Relevant passages are retrieved from the uploaded materials and returned with file/page citations. General-chat conversations are saved to the signed-in account and support broader questions, image attachments, and optional course context.
+- **Study tools** — Generate 10 flashcards and 10 multiple-choice practice questions from selected course documents, plus key takeaways covering the complete selected material. New flashcards and takeaways use concise answers, descriptive headings, and key-point bullets. Repeat generations rotate their review focus and use recent saved sets to reduce repetition. Study history lists every saved format across all courses, regardless of the active course or selected source files; choosing a set switches to its course. New quiz/flashcard/takeaway actions clear only the current view; generated sets and quiz scores remain in history until the selected set is deleted. Older saved sets remain readable and are not rewritten. Extractive fallbacks are used when the language-model service is unavailable.
 - **Syllabus and deadline extraction** — Upload a syllabus to identify explicit academic deadlines and add them to the planner.
 - **Study planner** — Create a study schedule based on a course, exam date, available study hours, existing workload, and available quiz-score history.
 - **Tasks and study tracking** — Add and update tasks, log study sessions, and view study-time analytics.
@@ -28,8 +28,10 @@ The application has a **Next.js frontend** and a **FastAPI backend**. Student ac
 | AI text generation | Groq API through its OpenAI-compatible API |
 | Embeddings | Google Gemini embedding API |
 | Vector retrieval | Qdrant (local persistent storage by default; cloud URL supported) |
-| File extraction | pypdf, PyMuPDF, python-docx, Pillow, pytesseract |
+| File extraction | pypdf, PyMuPDF, python-docx, python-pptx, openpyxl, xlrd, striprtf, Pillow, pytesseract |
 | Optional object storage | Supabase Storage |
+
+Document uploads extract searchable text from common office documents, spreadsheets, web/rich-text files, code/config files, and images. Legacy `.doc` and `.ppt` files additionally require LibreOffice; scanned PDFs and images require Tesseract OCR.
 
 ## Project structure
 
@@ -82,36 +84,29 @@ Z-Top is intended to run as a **public website**, with the Next.js frontend and 
 
 Do not copy the example domain names above as real settings. Replace them with the actual URLs assigned by your hosting providers. The repository does not currently include provider-specific deployment configuration, so the exact click-by-click setup depends on where you host the frontend, backend, database, and storage.
 
-### Optional local development
+### Local development
 
-On Windows, start both the backend and frontend with:
-
-```powershell
-.\start-dev.ps1
-```
-
-The launcher starts only services that are not already running.
-
-Localhost is only for development on your own computer; it is not the public website address. If you or another developer later need to run the project locally, use the commands below.
-
-**Backend (from the repository root):**
-
-```bash
-cd backend
-python -m venv .venv
-# Windows PowerShell: .\\.venv\\Scripts\\Activate.ps1
-# macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-uvicorn app.main:app --reload --port 8000
-```
-
-**Frontend (in a second terminal):**
+Install the frontend dependencies and the backend's Python requirements first. On Windows, use the repository launcher or run this command from `frontend/`; both start the API and frontend if they are not already running:
 
 ```bash
 cd frontend
 npm install
 npm run dev
+```
+
+```powershell
+.\start-dev.ps1
+```
+
+To prepare the backend environment on any platform:
+
+```bash
+cd backend
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
 ```
 
 For local development, the frontend is at `http://localhost:3000` and the backend is at `http://localhost:8000`. These addresses are not used by visitors to the deployed website.
@@ -126,7 +121,9 @@ The backend loads `backend/.env` when its AI module starts. Keep real keys and s
 | `TOKEN_SECRET` | Secret used to sign login tokens. Replace the development value with a long, random secret before deployment. |
 | `FRONTEND_ORIGIN` | Frontend origin allowed by backend CORS. Defaults to `http://localhost:3000` for local development; set it to the deployed frontend origin in production. |
 | `GROQ_API_KEY` | Enables AI text generation for Z-Chat, flashcards, quizzes, takeaways, and AI-assisted syllabus deadline extraction. |
-| `GROQ_MODEL` | Optional Groq model name. Defaults to `openai/gpt-oss-120b`. |
+| `GROQ_MODEL` | Optional default Groq model for study generation. Defaults to `openai/gpt-oss-120b`. |
+| `GROQ_CHAT_MODEL` | Optional Z-Chat model. Defaults to `openai/gpt-oss-20b` for faster replies. |
+| `GROQ_VISION_MODEL` | Optional Groq vision model for images attached to Z-Chat. Defaults to `qwen/qwen3.8-27b`. |
 | `GROQ_NATIVE_JSON` | Set to `true` to request Groq's JSON response mode for structured generation. |
 | `GEMINI_API_KEY` | Enables Gemini text embeddings used to index and search course documents semantically. |
 | `GEMINI_EMBED_MODEL` | Embedding model name. Defaults to `gemini-embedding-001`. |
@@ -143,6 +140,8 @@ The backend loads `backend/.env` when its AI module starts. Keep real keys and s
 ### AI and storage behavior
 
 - **Groq** is the text-generation provider. Set `GROQ_API_KEY` to enable generated chat answers and AI-generated study content.
+- **Z-Chat image attachments** are analyzed with Groq's vision model (`GROQ_VISION_MODEL`); this does not require Tesseract.
+- **General Z-Chat history** is saved per account, including message text and extracted/vision-analyzed attachment text. Original attachment files are not retained.
 - **Gemini** is used to create document/query embeddings. Set `GEMINI_API_KEY` to enable semantic indexing and retrieval in Qdrant.
 - If Gemini embeddings are not configured or vector retrieval is unavailable, course chat can fall back to lexical matching against extracted document text.
 - If Groq is not configured, course chat can still return matching excerpts, and study tools can use extractive fallbacks. General AI chat requires Groq.
@@ -176,8 +175,14 @@ All routes below are under the `/api` prefix. Except for the health check and re
 | GET | `/courses/{course_id}/chats` | List course chat sessions |
 | GET | `/chat-sessions/{session_id}/messages` | Read a chat session's messages |
 | POST | `/general-chats` | General Z-Chat, with optional course context |
+| POST | `/general-chats/sessions` | Create a saved general Z-Chat conversation |
+| GET | `/general-chats` | List saved general Z-Chat conversations |
+| GET | `/general-chats/{session_id}` | Read a saved general Z-Chat conversation |
+| DELETE | `/general-chats/{session_id}` | Delete a saved general Z-Chat conversation and its messages |
 | POST | `/courses/{course_id}/flashcards` | Generate flashcards from selected course documents |
 | POST | `/courses/{course_id}/quizzes` | Generate practice multiple-choice questions |
+| GET | `/courses/{course_id}/study-materials` | List saved study sets |
+| DELETE | `/courses/{course_id}/study-materials/{kind}/{item_id}` | Delete a saved study set |
 | POST | `/quizzes/{quiz_id}/submit` | Submit answers and calculate a quiz score |
 | POST | `/courses/{course_id}/summary` | Generate key takeaways |
 | POST | `/courses/{course_id}/syllabus` | Upload a syllabus and extract deadlines |
@@ -230,9 +235,8 @@ uvicorn app.main:app --reload --port 8000
 - Keep Supabase service-role credentials on the backend only.
 
 ## Limitations
-- Image and scanned-PDF OCR requires the Tesseract OCR executable to be installed on the machine running the backend.
+- OCR for image course materials and scanned PDFs requires the Tesseract OCR executable on the backend. Z-Chat image attachments use the configured Groq vision model instead.
 - Semantic document search requires both Gemini embeddings and a working Qdrant store. Without embeddings, course chat uses keyword-based matching.
-- The repository contains quiz-generation and quiz-submission endpoints, as well as quiz database models. The current quiz-generation handler returns generated questions but does not create a quiz database record, so the submission endpoint's persisted-quiz flow needs to be completed before quiz scores can be reliably saved and shown in analytics.
 - The backend's environment template does not currently include every optional integration variable. Configure the required values in your hosting provider's backend environment settings; do not commit secrets to the repository.
 
 

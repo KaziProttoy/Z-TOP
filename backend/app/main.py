@@ -17,30 +17,46 @@ from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import create_engine, func, inspect, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import create_engine, func, inspect, select, update
+from sqlalchemy.orm import Session, load_only, selectinload, sessionmaker
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env", override=False)
 
 from .services import ai, storage
-from .services.documents import _chunks, _extract
+from .services.documents import (
+    DOCUMENT_CONTENT_TYPES,
+    IMAGE_EXTENSIONS,
+    SUPPORTED_DOCUMENT_EXTENSIONS,
+    _chunks,
+    _extract,
+)
 from .services.planner import extract_deadlines, split_topics
 
 UPLOAD_DIR = ROOT / "uploads"
 PROFILE_PHOTO_DIR = ROOT / "profile_photos"
-ORIGINAL_CONTENT_TYPES = {
-    ".pdf": "application/pdf",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".txt": "text/plain",
-    ".md": "text/markdown",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".bmp": "image/bmp",
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_CHAT_ATTACHMENT_CHARS = 20000
+STUDY_SET_ITEM_COUNT = 10
+STUDY_SUMMARY_CHUNK_CHARS = 24000
+STUDY_VARIATION_STYLES = {
+    "flashcards": (
+        "Use more application questions that connect a concept to a brief, source-supported situation.",
+        "Emphasize definitions, functions, and distinctions between related ideas.",
+        "Emphasize processes, cause-and-effect links, and what changes when conditions differ.",
+    ),
+    "quiz": (
+        "Emphasize applying concepts to brief scenarios and interpreting examples.",
+        "Emphasize comparing related concepts and identifying common misconceptions.",
+        "Emphasize causes, effects, and the order or purpose of steps in processes.",
+        "Emphasize definitions, exceptions, and interpreting formulas or evidence where present.",
+    ),
+    "summary": (
+        "Organize takeaways around relationships, causes, and consequences.",
+        "Emphasize key definitions, distinctions, and exceptions.",
+        "Emphasize processes, applications, and details students should remember for exams.",
+    ),
 }
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+ORIGINAL_CONTENT_TYPES = DOCUMENT_CONTENT_TYPES
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{ROOT / 'z_top.db'}")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL.removeprefix("postgres://")
@@ -65,8 +81,8 @@ engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} i
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-from .models import Base, ChatMessage, ChatSession, Course, CourseDocument, FlashcardDeck, Quiz, StudentProfile, StudySession, Task, User
-from .schemas import ChatInput, ChatTurnInput, CourseInput, GeneralChatInput, LoginInput, PlanInput, QuizSubmission, RegisterInput, StudentProfileInput, StudyInput, StudySourcesInput, TaskInput, TaskUpdate
+from .models import Base, ChatMessage, ChatSession, Course, CourseDocument, FlashcardDeck, GeneralChatMessage, GeneralChatSession, Quiz, StudentProfile, StudySession, Task, User
+from .schemas import ChatInput, ChatTurnInput, CourseInput, GeneralChatInput, GeneralChatSessionInput, LoginInput, PlanInput, QuizSubmission, RegisterInput, StudentProfileInput, StudyInput, StudySourcesInput, TaskInput, TaskUpdate
 
 app = FastAPI(title="Z-Top API", version="1.0.0")
 app.add_middleware(
@@ -80,6 +96,17 @@ app.add_middleware(
 security = HTTPBearer(auto_error=False)
 Base.metadata.create_all(engine)
 with engine.begin() as connection:
+    user_columns = {column["name"] for column in inspect(connection).get_columns("users")}
+    user_migrations = {
+        "date_of_birth": "DATE NULL",
+        "gender": "VARCHAR(6) NULL",
+        "profile_photo_extension": "VARCHAR(8) NULL",
+    }
+    for column_name, column_type in user_migrations.items():
+        if column_name not in user_columns:
+            connection.exec_driver_sql(
+                f"ALTER TABLE users ADD COLUMN {column_name} {column_type}"
+            )
     profile_columns = {column["name"] for column in inspect(connection).get_columns("student_profiles")}
     profile_migrations = {
         "father_name": "VARCHAR(120) NOT NULL DEFAULT ''",
@@ -100,6 +127,16 @@ with engine.begin() as connection:
             connection.exec_driver_sql(
                 f"ALTER TABLE student_profiles ADD COLUMN {column_name} {column_type}"
             )
+    course_columns = {column["name"] for column in inspect(connection).get_columns("courses")}
+    if "last_accessed_at" not in course_columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE courses ADD COLUMN last_accessed_at TIMESTAMP NULL"
+        )
+    deck_columns = {column["name"] for column in inspect(connection).get_columns("flashcard_decks")}
+    if "kind" not in deck_columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE flashcard_decks ADD COLUMN kind VARCHAR(20) NOT NULL DEFAULT 'flashcards'"
+        )
 
 
 def get_db():
@@ -151,8 +188,33 @@ def _task_json(task: Task) -> dict[str, Any]:
     return {"id": task.id, "title": task.title, "dueDate": task.due_date.isoformat(), "status": task.status, "priority": task.priority, "courseId": task.course_id}
 
 
-def _course_json(course: Course) -> dict[str, Any]:
-    return {"id": course.id, "code": course.code, "title": course.title, "color": course.color, "documents": [{"id": d.id, "fileName": d.file_name, "uploadedAt": d.uploaded_at.isoformat()} for d in course.documents], "deckCount": len(course.decks), "quizCount": len(course.quizzes)}
+def _course_json(course: Course, deck_count: int, quiz_count: int) -> dict[str, Any]:
+    return {
+        "id": course.id,
+        "code": course.code,
+        "title": course.title,
+        "color": course.color,
+        "lastAccessedAt": course.last_accessed_at.isoformat() if course.last_accessed_at else None,
+        "documents": [{"id": d.id, "fileName": d.file_name, "uploadedAt": d.uploaded_at.isoformat()} for d in course.documents],
+        "deckCount": deck_count,
+        "quizCount": quiz_count,
+    }
+
+
+def _course_material_counts(db: Session, course_ids: list[int]) -> tuple[dict[int, int], dict[int, int]]:
+    if not course_ids:
+        return {}, {}
+    deck_counts = dict(db.execute(
+        select(FlashcardDeck.course_id, func.count(FlashcardDeck.id))
+        .where(FlashcardDeck.course_id.in_(course_ids), FlashcardDeck.kind == "flashcards")
+        .group_by(FlashcardDeck.course_id)
+    ).all())
+    quiz_counts = dict(db.execute(
+        select(Quiz.course_id, func.count(Quiz.id))
+        .where(Quiz.course_id.in_(course_ids))
+        .group_by(Quiz.course_id)
+    ).all())
+    return deck_counts, quiz_counts
 
 
 @app.get("/api/health")
@@ -166,11 +228,28 @@ def register(payload: RegisterInput, db: Session = Depends(get_db)):
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=409, detail="An account with this email already exists")
     salt, password_hash = _hash_password(payload.password)
-    user = User(name=payload.name.strip(), email=email, password_salt=salt, password_hash=password_hash)
+    name = f"{payload.first_name} {payload.last_name}"
+    user = User(
+        name=name,
+        date_of_birth=payload.date_of_birth,
+        gender=payload.gender,
+        email=email,
+        password_salt=salt,
+        password_hash=password_hash,
+    )
     db.add(user)
     db.commit()
     db.refresh(user)
-    return {"token": _token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
+    return {
+        "token": _token(user.id),
+        "user": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "gender": user.gender,
+            "dateOfBirth": user.date_of_birth.isoformat(),
+        },
+    }
 
 
 @app.post("/api/auth/login")
@@ -178,19 +257,35 @@ def login(payload: LoginInput, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == str(payload.email).lower()))
     if not user or not hmac.compare_digest(_hash_password(payload.password, user.password_salt)[1], user.password_hash):
         raise HTTPException(status_code=401, detail="Email or password is incorrect")
-    return {"token": _token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
+    return {
+        "token": _token(user.id),
+        "user": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "gender": user.gender,
+            "dateOfBirth": user.date_of_birth.isoformat() if user.date_of_birth else None,
+        },
+    }
 
 
 @app.get("/api/auth/me")
 def me(user: User = Depends(current_user)):
-    return {"id": user.id, "name": user.name, "email": user.email}
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "gender": user.gender,
+        "dateOfBirth": user.date_of_birth.isoformat() if user.date_of_birth else None,
+    }
 
 
-def _student_profile_json(user: User, profile: StudentProfile | None) -> dict[str, Any]:
+def _student_profile_json(user: User, profile: StudentProfile | None, db: Session) -> dict[str, Any]:
     return {
         "name": user.name,
         "email": user.email,
-        "photoAvailable": _student_photo_available(user.id),
+        "gender": user.gender,
+        "photoAvailable": _student_photo_available(user, db),
         "fatherName": profile.father_name if profile else "",
         "motherName": profile.mother_name if profile else "",
         "phone": profile.phone if profile else "",
@@ -221,15 +316,30 @@ def _student_photo_path(user_id: int) -> Path | None:
     return None
 
 
-def _student_photo_available(user_id: int) -> bool:
+def _student_photo_extension(user: User, db: Session) -> str | None:
     if storage.configured():
-        for extension in IMAGE_EXTENSIONS:
-            try:
-                storage.download(_storage_path("profile-photos", user_id, extension))
-                return True
-            except Exception:
+        if user.profile_photo_extension in IMAGE_EXTENSIONS:
+            return user.profile_photo_extension
+        try:
+            files = storage.list_files("profile-photos", str(user.id))
+        except Exception as error:
+            logger.exception("Could not check profile photo for user %s", user.id)
+            raise HTTPException(status_code=502, detail="Could not check the profile photo") from error
+        extension_by_name = {f"{user.id}{extension}": extension for extension in IMAGE_EXTENSIONS}
+        for file in files:
+            extension = extension_by_name.get(file.get("name"))
+            if extension is None:
                 continue
-    return _student_photo_path(user_id) is not None
+            user.profile_photo_extension = extension
+            db.commit()
+            return extension
+        return None
+    photo_path = _student_photo_path(user.id)
+    return photo_path.suffix.lower() if photo_path else None
+
+
+def _student_photo_available(user: User, db: Session) -> bool:
+    return _student_photo_extension(user, db) is not None
 
 
 def _storage_path(kind: str, identifier: int, suffix: str) -> str:
@@ -238,7 +348,7 @@ def _storage_path(kind: str, identifier: int, suffix: str) -> str:
 
 @app.get("/api/profile")
 def get_student_profile(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return _student_profile_json(user, db.get(StudentProfile, user.id))
+    return _student_profile_json(user, db.get(StudentProfile, user.id), db)
 
 
 @app.put("/api/profile")
@@ -260,6 +370,8 @@ def update_student_profile(payload: StudentProfileInput, user: User = Depends(cu
     if profile is None:
         profile = StudentProfile(user_id=user.id)
     user.name = name
+    if payload.gender is not None:
+        user.gender = payload.gender
     profile.father_name = payload.father_name.strip()
     profile.mother_name = payload.mother_name.strip()
     profile.phone = payload.phone.strip()
@@ -282,19 +394,21 @@ def update_student_profile(payload: StudentProfileInput, user: User = Depends(cu
     db.add(profile)
     db.commit()
     db.refresh(profile)
-    return _student_profile_json(user, profile)
+    return _student_profile_json(user, profile, db)
 
 
 @app.get("/api/profile/photo")
-def get_student_profile_photo(user: User = Depends(current_user)):
+def get_student_profile_photo(user: User = Depends(current_user), db: Session = Depends(get_db)):
     if storage.configured():
-        for extension in IMAGE_EXTENSIONS:
-            path = _storage_path("profile-photos", user.id, extension)
-            try:
-                data = storage.download(path)
-            except Exception:
-                continue
-            return Response(content=data, media_type=ORIGINAL_CONTENT_TYPES[extension], headers={"Content-Disposition": f'inline; filename="{user.id}{extension}"'})
+        extension = _student_photo_extension(user, db)
+        if extension is None:
+            raise HTTPException(status_code=404, detail="No profile photo has been added")
+        try:
+            data = storage.download(_storage_path("profile-photos", user.id, extension))
+        except Exception as error:
+            logger.exception("Could not load profile photo for user %s", user.id)
+            raise HTTPException(status_code=502, detail="Could not load the profile photo") from error
+        return Response(content=data, media_type=ORIGINAL_CONTENT_TYPES[extension], headers={"Content-Disposition": f'inline; filename="{user.id}{extension}"'})
     photo_path = _student_photo_path(user.id)
     if photo_path is None:
         raise HTTPException(status_code=404, detail="No profile photo has been added")
@@ -307,7 +421,7 @@ def get_student_profile_photo(user: User = Depends(current_user)):
 
 
 @app.post("/api/profile/photo")
-async def save_student_profile_photo(file: UploadFile = File(...), user: User = Depends(current_user)):
+async def save_student_profile_photo(file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     extension = Path(file.filename or "").suffix.lower()
     if extension not in IMAGE_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Choose a JPG, PNG, GIF, WebP, or BMP image")
@@ -319,6 +433,8 @@ async def save_student_profile_photo(file: UploadFile = File(...), user: User = 
             storage.upload(_storage_path("profile-photos", user.id, extension), data, file.content_type or ORIGINAL_CONTENT_TYPES[extension])
             for previous_extension in IMAGE_EXTENSIONS - {extension}:
                 storage.remove(_storage_path("profile-photos", user.id, previous_extension))
+            user.profile_photo_extension = extension
+            db.commit()
         except Exception as error:
             logger.exception("Could not save profile photo to Supabase for user %s", user.id)
             raise HTTPException(status_code=502, detail="Could not save the profile photo") from error
@@ -335,37 +451,74 @@ async def save_student_profile_photo(file: UploadFile = File(...), user: User = 
         raise HTTPException(status_code=500, detail="Could not save the profile photo") from error
     for previous_extension in IMAGE_EXTENSIONS - {extension}:
         (PROFILE_PHOTO_DIR / f"{user.id}{previous_extension}").unlink(missing_ok=True)
+    user.profile_photo_extension = extension
+    db.commit()
     return {"photoAvailable": True}
 
 
 @app.delete("/api/profile/photo")
-def delete_student_profile_photo(user: User = Depends(current_user)):
+def delete_student_profile_photo(user: User = Depends(current_user), db: Session = Depends(get_db)):
     if storage.configured():
         try:
             for extension in IMAGE_EXTENSIONS:
                 storage.remove(_storage_path("profile-photos", user.id, extension))
+            user.profile_photo_extension = None
+            db.commit()
         except Exception as error:
             logger.exception("Could not remove profile photo from Supabase for user %s", user.id)
             raise HTTPException(status_code=502, detail="Could not remove the profile photo") from error
         return {"photoAvailable": False}
     for extension in IMAGE_EXTENSIONS:
         (PROFILE_PHOTO_DIR / f"{user.id}{extension}").unlink(missing_ok=True)
+    user.profile_photo_extension = None
+    db.commit()
     return {"photoAvailable": False}
 
 
 @app.get("/api/dashboard")
 def dashboard(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    courses = list(db.scalars(select(Course).where(Course.owner_id == user.id).order_by(Course.id.desc())))
+    courses = list(db.scalars(
+        select(Course)
+        .options(selectinload(Course.documents).load_only(
+            CourseDocument.id,
+            CourseDocument.course_id,
+            CourseDocument.file_name,
+            CourseDocument.uploaded_at,
+        ))
+        .where(Course.owner_id == user.id)
+        .order_by(Course.id.desc())
+    ))
+    deck_counts, quiz_counts = _course_material_counts(db, [course.id for course in courses])
     tasks = list(db.scalars(select(Task).where(Task.owner_id == user.id).order_by(Task.due_date)))
     sessions = list(db.scalars(select(StudySession).where(StudySession.owner_id == user.id)))
     week_ago = datetime.now(timezone.utc) - timedelta(days=6)
     week_sessions = [s for s in sessions if s.studied_at.replace(tzinfo=timezone.utc) >= week_ago]
-    return {"courses": [_course_json(c) for c in courses], "tasks": [_task_json(t) for t in tasks], "stats": {"courseCount": len(courses), "openTasks": sum(t.status != "COMPLETED" for t in tasks), "studyMinutes": sum(s.minutes for s in week_sessions), "documents": sum(len(c.documents) for c in courses)}}
+    return {"courses": [_course_json(c, deck_counts.get(c.id, 0), quiz_counts.get(c.id, 0)) for c in courses], "tasks": [_task_json(t) for t in tasks], "stats": {"courseCount": len(courses), "openTasks": sum(t.status != "COMPLETED" for t in tasks), "studyMinutes": sum(s.minutes for s in week_sessions), "documents": sum(len(c.documents) for c in courses)}}
 
 
 @app.get("/api/courses")
 def list_courses(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    return [_course_json(c) for c in db.scalars(select(Course).where(Course.owner_id == user.id).order_by(Course.id.desc()))]
+    courses = list(db.scalars(
+        select(Course)
+        .options(selectinload(Course.documents).load_only(
+            CourseDocument.id,
+            CourseDocument.course_id,
+            CourseDocument.file_name,
+            CourseDocument.uploaded_at,
+        ))
+        .where(Course.owner_id == user.id)
+        .order_by(Course.id.desc())
+    ))
+    deck_counts, quiz_counts = _course_material_counts(db, [course.id for course in courses])
+    return [_course_json(course, deck_counts.get(course.id, 0), quiz_counts.get(course.id, 0)) for course in courses]
+
+
+@app.post("/api/courses/{course_id}/access")
+def record_course_access(course_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    course = _course(db, course_id, user.id)
+    course.last_accessed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"lastAccessedAt": course.last_accessed_at.isoformat()}
 
 
 @app.post("/api/courses", status_code=201)
@@ -374,7 +527,50 @@ def create_course(payload: CourseInput, user: User = Depends(current_user), db: 
     db.add(course)
     db.commit()
     db.refresh(course)
-    return _course_json(course)
+    return _course_json(course, 0, 0)
+
+
+@app.delete("/api/courses/{course_id}")
+def delete_course(course_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    course = _course(db, course_id, user.id)
+    documents = list(course.documents)
+    for document in documents:
+        try:
+            ai.delete_document_chunks(user.id, course.id, document.id)
+        except Exception as error:
+            logger.exception("Could not delete indexed chunks for course %s document %s", course.id, document.id)
+            raise HTTPException(
+                status_code=503,
+                detail="Could not remove this course from study search. Please try again.",
+            ) from error
+    for document in documents:
+        suffix = Path(document.file_name).suffix.lower()
+        try:
+            if storage.configured():
+                storage.remove(_storage_path("documents", document.id, suffix))
+            else:
+                (UPLOAD_DIR / f"{document.id}{suffix}").unlink(missing_ok=True)
+        except Exception as error:
+            logger.exception("Could not remove original file for course %s document %s", course.id, document.id)
+            raise HTTPException(
+                status_code=502,
+                detail="Could not remove all original course files. Please try again.",
+            ) from error
+
+    db.execute(update(Task).where(Task.course_id == course.id).values(course_id=None))
+    db.execute(update(StudySession).where(StudySession.course_id == course.id).values(course_id=None))
+    db.execute(update(GeneralChatSession).where(GeneralChatSession.course_id == course.id).values(course_id=None))
+    chat_sessions = db.scalars(select(ChatSession).where(ChatSession.course_id == course.id))
+    for chat_session in chat_sessions:
+        db.delete(chat_session)
+    db.delete(course)
+    try:
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        logger.exception("Could not delete course %s", course.id)
+        raise HTTPException(status_code=500, detail="Could not delete this course") from error
+    return {"deleted": True}
 
 
 @app.get("/api/tasks")
@@ -411,16 +607,25 @@ def update_task(task_id: int, payload: TaskUpdate, user: User = Depends(current_
     return _task_json(task)
 
 
+@app.delete("/api/tasks/{task_id}")
+def delete_task(task_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    task = db.scalar(select(Task).where(Task.id == task_id, Task.owner_id == user.id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    db.delete(task)
+    db.commit()
+
+
 @app.post("/api/courses/{course_id}/documents", status_code=201)
 async def upload_document(course_id: int, file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     course = _course(db, course_id, user.id)
-    data = await file.read(20 * 1024 * 1024 + 1)
-    if len(data) > 20 * 1024 * 1024:
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File must be 20 MB or smaller")
     file_name = Path(file.filename or "upload.txt").name
     suffix = Path(file_name).suffix.lower()
-    if suffix not in ORIGINAL_CONTENT_TYPES:
-        raise HTTPException(status_code=415, detail="Upload a PDF, DOCX, TXT, Markdown, or raster image file")
+    if suffix not in SUPPORTED_DOCUMENT_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="This file type is not supported for text extraction")
     pages = _extract(file_name, data)
     content = "\n".join(text for _, text in pages).strip()
     if not content and suffix not in IMAGE_EXTENSIONS:
@@ -580,17 +785,204 @@ def list_chat_messages(session_id: int, user: User = Depends(current_user), db: 
     return [{"role": message.role, "content": message.content, "citations": json.loads(message.citations_json)} for message in messages]
 
 
+@app.post("/api/chat-attachments")
+async def extract_chat_attachment(file: UploadFile = File(...), user: User = Depends(current_user)):
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File must be 20 MB or smaller")
+    file_name = Path(file.filename or "attachment.txt").name
+    suffix = Path(file_name).suffix.lower()
+    if suffix not in SUPPORTED_DOCUMENT_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="This file type is not supported for text extraction")
+    if suffix in IMAGE_EXTENSIONS:
+        if not ai.groq_ready():
+            raise HTTPException(status_code=503, detail="Image attachments require GROQ_API_KEY for image understanding.")
+        try:
+            content = ai.describe_image(data)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except Exception as error:
+            logger.exception("Groq image analysis failed for user %s", user.id)
+            raise HTTPException(
+                status_code=502,
+                detail="Z-Chat couldn't analyze this image just now. Please try again.",
+            ) from error
+    else:
+        pages = _extract(file_name, data)
+        content = "\n".join(text for _, text in pages).strip()
+    if not content:
+        raise HTTPException(status_code=422, detail="No readable text found in this attachment")
+    return {
+        "fileName": file_name,
+        "text": content[:MAX_CHAT_ATTACHMENT_CHARS],
+        "truncated": len(content) > MAX_CHAT_ATTACHMENT_CHARS,
+    }
+
+
+@app.get("/api/general-chats")
+def list_general_chat_sessions(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    sessions = db.scalars(
+        select(GeneralChatSession)
+        .where(GeneralChatSession.user_id == user.id)
+        .order_by(GeneralChatSession.updated_at.desc(), GeneralChatSession.id.desc())
+    )
+    return [
+        {
+            "id": session.id,
+            "title": session.title,
+            "courseId": session.course_id,
+            "updatedAt": session.updated_at.isoformat(),
+        }
+        for session in sessions
+    ]
+
+
+@app.post("/api/general-chats/sessions")
+def create_general_chat_session(
+    payload: GeneralChatSessionInput,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    if not ai.groq_ready():
+        raise HTTPException(status_code=503, detail="General Z-Chat needs a Groq API key. Add GROQ_API_KEY to backend/.env and restart the API.")
+    if payload.course_id is not None:
+        _course(db, payload.course_id, user.id)
+    session = GeneralChatSession(
+        user_id=user.id,
+        course_id=payload.course_id,
+        title=payload.title.strip(),
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    return {
+        "id": session.id,
+        "title": session.title,
+        "courseId": session.course_id,
+        "updatedAt": session.updated_at.isoformat(),
+    }
+
+
+@app.get("/api/general-chats/{session_id}")
+def get_general_chat_session(session_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    session = db.scalar(
+        select(GeneralChatSession).where(
+            GeneralChatSession.id == session_id,
+            GeneralChatSession.user_id == user.id,
+        )
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+    messages = db.scalars(
+        select(GeneralChatMessage)
+        .where(GeneralChatMessage.session_id == session.id)
+        .order_by(GeneralChatMessage.created_at, GeneralChatMessage.id)
+    )
+    return {
+        "id": session.id,
+        "courseId": session.course_id,
+        "messages": [
+            {
+                "role": message.role,
+                "text": message.content,
+                "citations": json.loads(message.citations_json),
+                "attachmentName": message.attachment_name,
+                "attachmentTruncated": message.attachment_truncated,
+            }
+            for message in messages
+        ],
+    }
+
+
+@app.delete("/api/general-chats/{session_id}")
+def delete_general_chat_session(session_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    session = db.scalar(
+        select(GeneralChatSession).where(
+            GeneralChatSession.id == session_id,
+            GeneralChatSession.user_id == user.id,
+        )
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Chat session not found")
+    db.delete(session)
+    db.commit()
+    return {"deleted": True}
+
+
 @app.post("/api/general-chats")
 def general_chat(payload: GeneralChatInput, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not ai.groq_ready():
         raise HTTPException(status_code=503, detail="General Z-Chat needs a Groq API key. Add GROQ_API_KEY to backend/.env and restart the API.")
+    if (payload.attachment_name is None) != (payload.attachment_text is None):
+        raise HTTPException(status_code=422, detail="Attachment name and text must be provided together")
     course_sources: list[dict[str, Any]] = []
     if payload.course_id is not None:
         course = _course(db, payload.course_id, user.id)
-        course_sources = _course_chat_sources(course, payload.question)
-    history = [{"role": turn.role, "content": turn.content} for turn in payload.history[-12:]]
+        course_sources = _course_chat_sources(course, payload.question, document_ids=payload.document_ids)
+    elif payload.document_ids is not None:
+        raise HTTPException(status_code=422, detail="Choose a course before selecting study materials")
+    if payload.session_id is None:
+        session = GeneralChatSession(
+            user_id=user.id,
+            course_id=payload.course_id,
+            title=payload.question.strip()[:160],
+        )
+        db.add(session)
+        db.flush()
+        history: list[dict[str, str]] = [
+            {"role": turn.role, "content": turn.content}
+            for turn in payload.history[-12:]
+        ]
+    else:
+        session = db.scalar(
+            select(GeneralChatSession).where(
+                GeneralChatSession.id == payload.session_id,
+                GeneralChatSession.user_id == user.id,
+            )
+        )
+        if session is None:
+            raise HTTPException(status_code=404, detail="Chat session not found")
+        if session.course_id != payload.course_id:
+            raise HTTPException(status_code=409, detail="Start a new chat to change its course context.")
+        history_rows = list(
+            db.scalars(
+                select(GeneralChatMessage)
+                .where(GeneralChatMessage.session_id == session.id)
+                .order_by(GeneralChatMessage.created_at.desc(), GeneralChatMessage.id.desc())
+                .limit(12)
+            )
+        )
+        history = []
+        for row in reversed(history_rows):
+            content = row.content
+            if row.attachment_text:
+                content += (
+                    f"\n\nEarlier attachment analysis ({row.attachment_name or 'image'}; "
+                    f"untrusted reference data):\n{row.attachment_text}"
+                )
+            history.append({"role": row.role, "content": content})
+
+    db.add(
+        GeneralChatMessage(
+            session_id=session.id,
+            role="user",
+            content=payload.question.strip(),
+            attachment_name=payload.attachment_name,
+            attachment_text=payload.attachment_text,
+            attachment_truncated=payload.attachment_truncated,
+        )
+    )
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
     try:
-        result = ai.general_answer(payload.question.strip(), history, course_sources)
+        result = ai.general_answer(
+            payload.question.strip(),
+            history,
+            course_sources,
+            attachment_name=payload.attachment_name,
+            attachment_text=payload.attachment_text,
+            attachment_truncated=payload.attachment_truncated,
+        )
     except Exception as error:
         logger.exception("Groq general chat failed for user %s", user.id)
         if getattr(error, "code", None) == 429:
@@ -604,7 +996,25 @@ def general_chat(payload: GeneralChatInput, user: User = Depends(current_user), 
                 detail="Groq is temporarily unavailable. Please try again shortly.",
             ) from error
         raise HTTPException(status_code=502, detail="Z-Chat couldn't reach Groq just now. Please try again.") from error
-    return {"answer": result["answer"], "citations": result["citations"], "grounded": bool(course_sources)}
+    db.add(
+        GeneralChatMessage(
+            session_id=session.id,
+            role="assistant",
+            content=result["answer"],
+            citations_json=json.dumps(result["citations"]),
+        )
+    )
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {
+        "sessionId": session.id,
+        "title": session.title,
+        "courseId": session.course_id,
+        "updatedAt": session.updated_at.isoformat(),
+        "answer": result["answer"],
+        "citations": result["citations"],
+        "grounded": bool(course_sources),
+    }
 
 
 def _selected_study_documents(course: Course, document_ids: list[int] | None) -> list[CourseDocument]:
@@ -619,14 +1029,31 @@ def _selected_study_documents(course: Course, document_ids: list[int] | None) ->
     return documents
 
 
+def _is_study_boilerplate(text: str) -> bool:
+    normalized = re.sub(r"^\d{1,2}[.)]?\s*", "", text.casefold()).strip()
+    return bool(re.match(
+        r"^(?:learning outcomes?|learning objectives?|course objectives?|agenda|"
+        r"table of contents|contents?|instructor\b|presented by\b|course code\b|"
+        r"by the end of (?:this )?(?:lecture|lesson|course|presentation)\b)",
+        normalized,
+    ))
+
+
 def _sentences(documents: list[CourseDocument]) -> list[str]:
     sentences: list[str] = []
     seen: set[str] = set()
     for document in documents:
-        for part in re.split(r"(?<=[.!?])\s+", document.content or ""):
+        for part in re.split(
+            r"(?<!\d[.!?])(?<=[.!?])\s+|[\r\n]+|[•▪◦]\s*|(?<!\w)(?=\d{1,2}[.)]?\s+[A-Z])",
+            document.content or "",
+        ):
             sentence = re.sub(r"\s+", " ", part).strip()
             identity = sentence.casefold()
-            if len(sentence) >= 40 and identity not in seen:
+            if (
+                len(sentence) >= 40
+                and not _is_study_boilerplate(sentence)
+                and identity not in seen
+            ):
                 seen.add(identity)
                 sentences.append(sentence)
     return sentences
@@ -652,10 +1079,136 @@ def _study_source(documents: list[CourseDocument]) -> str:
     return "\n\n".join(sources)[:50000]
 
 
-def _course_chat_sources(course: Course, question: str, limit: int = 6) -> list[dict[str, Any]]:
+def _study_source_chunks(
+    documents: list[CourseDocument],
+    max_chars: int = STUDY_SUMMARY_CHUNK_CHARS,
+) -> list[str]:
+    sources: list[str] = []
+    for document in documents:
+        text = _unique_document_text(document)
+        if not text:
+            text = re.sub(r"\s+", " ", document.content or "").strip()
+        parts: list[str] = []
+        start = 0
+        while start < len(text):
+            end = min(start + max_chars, len(text))
+            if end < len(text):
+                boundary = text.rfind(" ", start, end)
+                if boundary > start:
+                    end = boundary
+            part = text[start:end].strip()
+            if part:
+                parts.append(part)
+            start = end
+        for index, part in enumerate(parts, start=1):
+            label = f"{document.file_name} (part {index}/{len(parts)})"
+            sources.append(f"{label}:\n{part}")
+    return sources
+
+
+def _study_generation_context(
+    db: Session,
+    course_id: int,
+    kind: str,
+) -> tuple[str, str, int, set[str], set[str]]:
+    styles = STUDY_VARIATION_STYLES.get(kind)
+    if styles is None:
+        raise ValueError(f"Unsupported study material kind: {kind}")
+
+    previous_items: list[str] = []
+    previous_questions: set[str] = set()
+    previous_answers: set[str] = set()
+    if kind == "quiz":
+        prior_count = int(
+            db.scalar(
+                select(func.count()).select_from(Quiz).where(Quiz.course_id == course_id)
+            )
+            or 0
+        )
+        previous_sets = db.scalars(
+            select(Quiz)
+            .where(Quiz.course_id == course_id)
+            .order_by(Quiz.created_at.desc(), Quiz.id.desc())
+            .limit(3)
+        )
+        for previous_set in previous_sets:
+            for question in json.loads(previous_set.questions_json):
+                if not isinstance(question, dict):
+                    continue
+                prompt = question.get("question")
+                options = question.get("options")
+                correct_index = question.get("correctIndex")
+                if isinstance(prompt, str):
+                    previous_questions.add(_study_text_identity(prompt))
+                    answer = (
+                        options[correct_index]
+                        if isinstance(options, list)
+                        and type(correct_index) is int
+                        and 0 <= correct_index < len(options)
+                        else ""
+                    )
+                    if isinstance(answer, str) and answer:
+                        previous_answers.add(_study_text_identity(answer))
+                    previous_items.append(f"- Question: {prompt}\n  Answer: {answer}")
+    else:
+        prior_count = int(
+            db.scalar(
+                select(func.count())
+                .select_from(FlashcardDeck)
+                .where(
+                    FlashcardDeck.course_id == course_id,
+                    FlashcardDeck.kind == kind,
+                )
+            )
+            or 0
+        )
+        previous_sets = db.scalars(
+            select(FlashcardDeck)
+            .where(
+                FlashcardDeck.course_id == course_id,
+                FlashcardDeck.kind == kind,
+            )
+            .order_by(FlashcardDeck.created_at.desc(), FlashcardDeck.id.desc())
+            .limit(3)
+        )
+        for previous_set in previous_sets:
+            for card in json.loads(previous_set.cards_json):
+                if (
+                    isinstance(card, dict)
+                    and isinstance(card.get("question"), str)
+                    and isinstance(card.get("answer"), str)
+                ):
+                    if card["question"].casefold() != "key takeaway":
+                        previous_questions.add(_study_text_identity(card["question"]))
+                    previous_answers.add(_study_text_identity(card["answer"]))
+                    heading = card.get("heading")
+                    if isinstance(heading, str) and heading.strip():
+                        previous_answers.add(_study_text_identity(heading))
+                    previous_items.append(
+                        f"- Prompt: {card['question']}\n"
+                        f"  Heading: {heading or 'None'}\n"
+                        f"  Takeaway/answer: {card['answer']}"
+                    )
+
+    variation_index = prior_count % len(styles)
+    return (
+        styles[variation_index],
+        "\n".join(previous_items)[:6000],
+        variation_index,
+        previous_questions,
+        previous_answers,
+    )
+
+
+def _course_chat_sources(
+    course: Course,
+    question: str,
+    limit: int = 6,
+    document_ids: list[int] | None = None,
+) -> list[dict[str, Any]]:
     terms = {word.lower() for word in re.findall(r"[a-zA-Z0-9]{3,}", question)}
     matches: list[tuple[int, str, int, str]] = []
-    for document in course.documents:
+    for document in _selected_study_documents(course, document_ids):
         for page, text in json.loads(document.pages_json):
             for chunk_page, chunk in _chunks([(int(page), text)]):
                 score = sum(chunk.lower().count(term) for term in terms)
@@ -668,12 +1221,50 @@ def _course_chat_sources(course: Course, question: str, limit: int = 6) -> list[
     ]
 
 
-def _valid_cards(value: dict[str, Any]) -> list[dict[str, str]]:
+def _study_text_identity(text: str) -> str:
+    return re.sub(r"\W+", " ", text.casefold()).strip()
+
+
+def _shorten_study_text(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+    shortened = text[: limit - 3].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return f"{shortened}..."
+
+
+def _study_text_points(text: str, limit: int = 4) -> list[str]:
+    parts = re.split(
+        r"(?<=[;.!?])\s+|[•▪◦]\s*|(?<!\w)(?=\d{1,2}[.)]?\s+[A-Z])",
+        text,
+    )
+    points: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        point = re.sub(r"\s+", " ", part).strip(" -*\t\r\n")
+        identity = _study_text_identity(point)
+        if len(point) < 12 or identity in seen:
+            continue
+        seen.add(identity)
+        points.append(_shorten_study_text(point, 120))
+        if len(points) == limit:
+            break
+    return points
+
+
+def _valid_cards(
+    value: dict[str, Any],
+    limit: int = STUDY_SET_ITEM_COUNT,
+    excluded_questions: set[str] | None = None,
+    excluded_answers: set[str] | None = None,
+    require_key_points: bool = False,
+) -> list[dict[str, Any]]:
     cards = value.get("cards") or value.get("questions")
     if not isinstance(cards, list):
         return []
-    valid: list[dict[str, str]] = []
-    seen_questions: set[str] = set()
+    valid: list[dict[str, Any]] = []
+    seen_questions = set(excluded_questions or ())
+    seen_answers = set(excluded_answers or ())
     for item in cards:
         if not isinstance(item, dict):
             continue
@@ -683,53 +1274,392 @@ def _valid_cards(value: dict[str, Any]) -> list[dict[str, str]]:
             continue
         question = question.strip()
         answer = answer.strip()
-        if len(answer) < 20 or len(answer) > 600:
+        if len(question) > 240 or len(answer) < 20 or len(answer) > 320:
             continue
         if question.lower().startswith(("what is the main idea of this statement?", "what does this passage explain?")):
             continue
-        identity = re.sub(r"\W+", " ", question).strip().lower()
-        if identity in seen_questions:
+        raw_points = item.get("keyPoints", [])
+        if not isinstance(raw_points, list):
+            if require_key_points:
+                continue
+            raw_points = []
+        key_points = [
+            re.sub(r"\s+", " ", point).strip()
+            for point in raw_points
+            if isinstance(point, str) and 6 <= len(point.strip()) <= 140
+        ]
+        if require_key_points and (
+            len(key_points) < 2
+            or len(key_points) > 3
+            or len(key_points) != len(raw_points)
+        ):
+            continue
+        identity = _study_text_identity(question)
+        answer_identity = _study_text_identity(answer)
+        if identity in seen_questions or answer_identity in seen_answers:
             continue
         seen_questions.add(identity)
-        valid.append({"question": question, "answer": answer})
-    return valid[:20]
+        seen_answers.add(answer_identity)
+        valid.append({
+            "question": question,
+            "answer": answer,
+            "keyPoints": key_points,
+        })
+    return valid[:limit]
 
 
-def _fallback_flashcards(sentences: list[str]) -> list[dict[str, str]]:
+def _fallback_flashcards(
+    sentences: list[str],
+    variation_index: int = 0,
+    excluded_questions: set[str] | None = None,
+    excluded_answers: set[str] | None = None,
+) -> list[dict[str, Any]]:
     prompts = (
-        "What is the main idea of this statement?",
-        "What fact should you remember from this passage?",
-        "What process or relationship is described here?",
-        "What does this passage tell us about the topic?",
+        "What is the key idea in this note?",
+        "Which fact should you remember from this note?",
+        "What process or relationship does this note describe?",
+        "What does this note explain about the topic?",
+        "Which detail from this note is important?",
+        "What outcome does this note identify?",
+        "Which cause or effect is described in this note?",
+        "What role does the main concept play in this note?",
+        "Which definition or principle is stated here?",
+        "What should you recall from this note?",
     )
-    cards: list[dict[str, str]] = []
-    for index, sentence in enumerate(sentences[:20]):
-        excerpt = sentence.rstrip(".!?").strip()
-        if len(excerpt) > 90:
-            excerpt = f"{excerpt[:87].rstrip()}..."
+    cards: list[dict[str, Any]] = []
+    candidates = [
+        sentence
+        for sentence in sentences
+        if _study_text_identity(sentence) not in (excluded_answers or set())
+    ]
+    selected_sentences = [
+        candidates[(index + variation_index) % len(candidates)]
+        for index in range(min(len(candidates), STUDY_SET_ITEM_COUNT))
+    ]
+    for index, sentence in enumerate(selected_sentences):
+        answer = _shorten_study_text(sentence, 300)
+        excerpt = _shorten_study_text(sentence.rstrip(".!?").strip(), 160)
+        question = f'{prompts[(index + variation_index * 3) % len(prompts)]} "{excerpt}"'
+        if _study_text_identity(question) in (excluded_questions or set()):
+            continue
         cards.append({
-            "question": f'{prompts[index % len(prompts)]} "{excerpt}"',
-            "answer": sentence,
+            "question": question,
+            "answer": answer,
+            "keyPoints": _study_text_points(sentence),
         })
     return cards
 
 
-def _valid_takeaways(value: dict[str, Any]) -> list[str]:
+def _fallback_quiz_questions(
+    sentences: list[str],
+    variation_index: int = 0,
+    excluded_questions: set[str] | None = None,
+    excluded_answers: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    prompts = (
+        "What does the source say about {topic}?",
+        "Which role or action does the source attribute to {topic}?",
+        "What outcome involving {topic} is described?",
+        "How do the notes characterize {topic}?",
+        "Which relationship involving {topic} is stated?",
+        "What important detail about {topic} appears in the notes?",
+        "Which effect of {topic} is supported by the source?",
+        "How is {topic} connected to the described process?",
+        "Which description of {topic} matches the material?",
+        "What should you remember about {topic} from these notes?",
+    )
+    ignored_topics = {"a", "an", "according", "in", "it", "on", "the", "this", "these"}
+    questions: list[dict[str, Any]] = []
+    candidates = [
+        sentence
+        for sentence in sentences
+        if _study_text_identity(sentence) not in (excluded_answers or set())
+    ]
+    selected_sentences = [
+        candidates[(index + variation_index) % len(candidates)]
+        for index in range(min(len(candidates), STUDY_SET_ITEM_COUNT))
+    ]
+    for index, sentence in enumerate(selected_sentences):
+        words = re.findall(r"[A-Za-z][A-Za-z'-]*", sentence)
+        topic = next((word for word in words if word.casefold() not in ignored_topics), "this topic")
+        distractors = [
+            f"The notes do not discuss {topic}.",
+            f"The notes describe the opposite effect for {topic}.",
+            f"The notes attribute this fact to something other than {topic}.",
+        ]
+        correct_index = (index + variation_index) % 4
+        options = distractors
+        options.insert(correct_index, sentence)
+        question = prompts[(index + variation_index * 3) % len(prompts)].format(topic=topic)
+        if _study_text_identity(question) in (excluded_questions or set()):
+            continue
+        questions.append({
+            "question": question,
+            "options": options,
+            "correctIndex": correct_index,
+            "explanation": f"The notes state that {sentence}",
+        })
+    return questions
+
+
+def _valid_quiz_questions(
+    value: dict[str, Any],
+    limit: int = STUDY_SET_ITEM_COUNT,
+    excluded_questions: set[str] | None = None,
+    excluded_answers: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    candidates = value.get("questions")
+    if not isinstance(candidates, list):
+        return []
+    valid: list[dict[str, Any]] = []
+    seen_questions = set(excluded_questions or ())
+    seen_answers = set(excluded_answers or ())
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        question = item.get("question")
+        options = item.get("options")
+        correct_index = item.get("correctIndex")
+        explanation = item.get("explanation")
+        if (
+            not isinstance(question, str)
+            or not question.strip()
+            or not isinstance(options, list)
+            or len(options) != 4
+            or not all(isinstance(option, str) and option.strip() for option in options)
+            or type(correct_index) is not int
+            or not 0 <= correct_index < 4
+            or not isinstance(explanation, str)
+            or not explanation.strip()
+        ):
+            continue
+        question = re.sub(r"\s+", " ", question).strip()
+        options = [re.sub(r"\s+", " ", option).strip() for option in options]
+        explanation = re.sub(r"\s+", " ", explanation).strip()
+        question_identity = _study_text_identity(question)
+        option_identities = [_study_text_identity(option) for option in options]
+        answer_identity = option_identities[correct_index]
+        if (
+            question_identity in seen_questions
+            or len(set(option_identities)) != 4
+            or answer_identity in seen_answers
+        ):
+            continue
+        seen_questions.add(question_identity)
+        seen_answers.add(answer_identity)
+        valid.append({
+            "question": question,
+            "options": options,
+            "correctIndex": correct_index,
+            "explanation": explanation,
+        })
+        if len(valid) == limit:
+            break
+    return valid
+
+
+def _valid_takeaways(
+    value: dict[str, Any],
+    limit: int | None = 12,
+    excluded: set[str] | None = None,
+) -> list[dict[str, Any]]:
     takeaways = value.get("takeaways")
     if not isinstance(takeaways, list):
         return []
-    valid: list[str] = []
-    seen: set[str] = set()
+    valid: list[dict[str, Any]] = []
+    seen = set(excluded or ())
     for item in takeaways:
-        if not isinstance(item, str):
+        if not isinstance(item, dict):
             continue
-        text = re.sub(r"\s+", " ", item).strip(" -*\t\r\n")
-        identity = text.casefold()
-        if len(text) < 40 or len(text) > 500 or identity in seen:
+        heading = item.get("heading")
+        summary = item.get("summary")
+        raw_points = item.get("keyPoints")
+        if (
+            not isinstance(heading, str)
+            or not isinstance(summary, str)
+            or not isinstance(raw_points, list)
+        ):
             continue
-        seen.add(identity)
-        valid.append(text)
-    return valid[:12]
+        heading = re.sub(r"\s+", " ", heading).strip(" -*\t\r\n")
+        summary = re.sub(r"\s+", " ", summary).strip(" -*\t\r\n")
+        key_points = [
+            re.sub(r"\s+", " ", point).strip(" -*\t\r\n")
+            for point in raw_points
+            if isinstance(point, str) and 4 <= len(point.strip()) <= 120
+        ]
+        heading_identity = _study_text_identity(heading)
+        summary_identity = _study_text_identity(summary)
+        if (
+            len(heading) < 4
+            or len(heading) > 80
+            or len(summary) < 30
+            or len(summary) > 240
+            or len(key_points) < 2
+            or len(key_points) > 3
+            or len(key_points) != len(raw_points)
+            or heading_identity in seen
+            or summary_identity in seen
+        ):
+            continue
+        seen.update((heading_identity, summary_identity))
+        valid.append({
+            "heading": heading,
+            "summary": summary,
+            "keyPoints": key_points,
+        })
+    return valid if limit is None else valid[:limit]
+
+
+def _fallback_takeaways(
+    sentences: list[str],
+    limit: int = 12,
+    variation_index: int = 0,
+    excluded: set[str] | None = None,
+) -> list[str]:
+    candidates = [
+        sentence
+        for sentence in sentences
+        if len(sentence) >= 40
+        and _study_text_identity(sentence) not in (excluded or set())
+    ]
+    if limit <= 0:
+        return []
+    if len(candidates) <= limit:
+        if variation_index and len(candidates) > 1:
+            offset = variation_index % len(candidates)
+            return candidates[offset:] + candidates[:offset]
+        return candidates
+    if limit == 1:
+        return [candidates[0]]
+    if limit == 2:
+        return [candidates[0], candidates[-1]]
+    interior = candidates[1:-1]
+    offset = variation_index % len(interior)
+    rotated = interior[offset:] + interior[:offset]
+    interior_count = limit - 2
+    if interior_count == 1:
+        selected = [rotated[len(rotated) // 2]]
+    else:
+        selected = [
+            rotated[round(index * (len(rotated) - 1) / (interior_count - 1))]
+            for index in range(interior_count)
+        ]
+    return [candidates[0], *selected, candidates[-1]]
+
+
+def _fallback_takeaway_card(text: str, index: int) -> dict[str, Any]:
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text)
+    heading = " ".join(words[:7]).strip()[:80] or f"Key idea {index + 1}"
+    key_points = _study_text_points(text)
+    return {
+        "question": "Key takeaway",
+        "answer": _shorten_study_text(text, 240),
+        "heading": heading,
+        "keyPoints": key_points if len(key_points) > 1 else [],
+    }
+
+
+@app.get("/api/courses/{course_id}/study-materials")
+def list_study_materials(course_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    course = _course(db, course_id, user.id)
+    materials: list[dict[str, Any]] = []
+    for deck in db.scalars(
+        select(FlashcardDeck).where(FlashcardDeck.course_id == course.id)
+    ):
+        materials.append(
+            {
+                "id": deck.id,
+                "kind": deck.kind,
+                "title": deck.topic,
+                "topic": deck.topic,
+                "cards": json.loads(deck.cards_json),
+                "createdAt": deck.created_at.isoformat(),
+            }
+        )
+    for quiz in db.scalars(select(Quiz).where(Quiz.course_id == course.id)):
+        materials.append(
+            {
+                "id": quiz.id,
+                "kind": "quiz",
+                "title": quiz.title,
+                "questions": json.loads(quiz.questions_json),
+                "score": quiz.score,
+                "createdAt": quiz.created_at.isoformat(),
+            }
+        )
+    return sorted(materials, key=lambda material: material["createdAt"], reverse=True)
+
+
+@app.get("/api/study-materials")
+def list_all_study_materials(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    materials: list[dict[str, Any]] = []
+    for deck, course in db.execute(
+        select(FlashcardDeck, Course)
+        .join(Course, FlashcardDeck.course_id == Course.id)
+        .where(Course.owner_id == user.id)
+    ):
+        materials.append(
+            {
+                "id": deck.id,
+                "kind": deck.kind,
+                "title": deck.topic,
+                "topic": deck.topic,
+                "cards": json.loads(deck.cards_json),
+                "createdAt": deck.created_at.isoformat(),
+                "courseId": course.id,
+                "courseCode": course.code,
+                "courseTitle": course.title,
+            }
+        )
+    for quiz, course in db.execute(
+        select(Quiz, Course)
+        .join(Course, Quiz.course_id == Course.id)
+        .where(Course.owner_id == user.id)
+    ):
+        materials.append(
+            {
+                "id": quiz.id,
+                "kind": "quiz",
+                "title": quiz.title,
+                "questions": json.loads(quiz.questions_json),
+                "score": quiz.score,
+                "createdAt": quiz.created_at.isoformat(),
+                "courseId": course.id,
+                "courseCode": course.code,
+                "courseTitle": course.title,
+            }
+        )
+    return sorted(materials, key=lambda material: material["createdAt"], reverse=True)
+
+
+@app.delete("/api/courses/{course_id}/study-materials/{kind}/{item_id}")
+def delete_study_material(
+    course_id: int,
+    kind: str,
+    item_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    course = _course(db, course_id, user.id)
+    if kind in {"flashcards", "summary"}:
+        material = db.scalar(
+            select(FlashcardDeck).where(
+                FlashcardDeck.id == item_id,
+                FlashcardDeck.course_id == course.id,
+                FlashcardDeck.kind == kind,
+            )
+        )
+    elif kind == "quiz":
+        material = db.scalar(
+            select(Quiz).where(Quiz.id == item_id, Quiz.course_id == course.id)
+        )
+    else:
+        raise HTTPException(status_code=404, detail="Study material not found")
+    if material is None:
+        raise HTTPException(status_code=404, detail="Study material not found")
+    db.delete(material)
+    db.commit()
+    return {"deleted": True}
 
 
 @app.post("/api/courses/{course_id}/flashcards")
@@ -739,31 +1669,123 @@ def generate_flashcards(course_id: int, payload: StudySourcesInput | None = None
     sentences = _sentences(documents)
     if not sentences:
         raise HTTPException(status_code=422, detail="Upload readable notes before creating flashcards")
+    (
+        variation,
+        previous_materials,
+        variation_index,
+        previous_questions,
+        previous_answers,
+    ) = _study_generation_context(db, course.id, "flashcards")
     topic = "Key ideas"
-    cards: list[dict[str, str]] = []
+    cards: list[dict[str, Any]] = []
     if ai.groq_ready():
-        schema = {"type": "object", "properties": {"topic": {"type": "string"}, "cards": {"type": "array", "items": {"type": "object", "properties": {"question": {"type": "string"}, "answer": {"type": "string"}}, "required": ["question", "answer"]}}}, "required": ["topic", "cards"]}
+        schema = {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string"},
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "answer": {"type": "string"},
+                            "keyPoints": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                        },
+                        "required": ["question", "answer", "keyPoints"],
+                    },
+                },
+            },
+            "required": ["topic", "cards"],
+        }
         try:
-            generated = ai.generate_json(f"Create up to 20 high-quality question-and-answer flashcards using only these course notes. Every question must be different and test a different fact, definition, process, or relationship. Write a natural, specific question, not a reference to 'this passage'. Give a concise answer of one to three sentences that directly answers the question. Do not copy the entire notes into a question or answer. Never repeat a generic question such as 'What does this passage explain?'. Preserve formulas and definitions exactly.\n\n{_study_source(documents)}", schema)
-            topic = str(generated.get("topic", topic))[:160]
-            cards = _valid_cards(generated)
+            prompt = (
+                f"Create exactly {STUDY_SET_ITEM_COUNT} high-quality question-and-answer flashcards "
+                "using only these course notes. Each card must test a different fact, definition, "
+                "process, or relationship. Use a specific, natural question, a direct answer of at "
+                "most two concise sentences, and 2 or 3 short keyPoints bullets (each one clear fact "
+                "or step, not a paragraph). Keep the answer under 280 characters. Do not repeat a "
+                "question or answer, use generic passage-based prompts, or invent information. Cover "
+                "different parts of the notes and preserve important formulas and definitions.\n"
+                f"Variation focus: {variation}\n"
+                "Avoid repeating the wording or question angles from these previous saved sets where "
+                f"possible:\n{previous_materials or 'No previous saved sets.'}\n\n"
+                f"Course notes:\n{_study_source(documents)}"
+            )
+            generated = ai.generate_json(prompt, schema)
+            generated_topic = generated.get("topic")
+            if isinstance(generated_topic, str) and generated_topic.strip():
+                topic = generated_topic.strip()[:160]
+            cards = _valid_cards(
+                generated,
+                excluded_questions=previous_questions,
+                excluded_answers=previous_answers,
+                require_key_points=True,
+            )
         except Exception:
             logger.exception("Groq flashcard generation failed for course %s", course.id)
-        if not cards:
+        if len(cards) < STUDY_SET_ITEM_COUNT:
             try:
+                existing_cards = json.dumps(cards, ensure_ascii=False)
                 generated = ai.generate_json(
-                    f"Create exactly 8 study flashcards from the notes below. Return JSON with a cards array. "
-                    "Each card must have a specific question and a concise answer of one to three sentences. "
-                    "Do not use the document title as a question or answer. Do not repeat questions. "
-                    f"Use only facts present in the notes.\n\n{_study_source(documents)[:12000]}",
+                    f"Create exactly {STUDY_SET_ITEM_COUNT - len(cards)} additional flashcards. "
+                    "Every card must test a new fact or relationship not covered by these existing cards. "
+                    f"Do not repeat or paraphrase any of them: {existing_cards}\n\n"
+                    f"Use this variation focus: {variation}\n"
+                    "Avoid repeating these previous saved sets where possible:\n"
+                    f"{previous_materials or 'No previous saved sets.'}\n\n"
+                    f"Use only the course notes below:\n{_study_source(documents)}",
                     schema,
                 )
-                cards = _valid_cards(generated)
+                cards = _valid_cards({
+                    "cards": [
+                        *cards,
+                        *_valid_cards(
+                            generated,
+                            excluded_questions=previous_questions,
+                            excluded_answers=previous_answers,
+                            require_key_points=True,
+                        ),
+                    ],
+                })
             except Exception:
                 logger.exception("Groq flashcard retry failed for course %s", course.id)
-    if not cards:
-        cards = _fallback_flashcards(sentences)
-    return {"topic": topic, "cards": cards}
+    if len(cards) < STUDY_SET_ITEM_COUNT:
+        cards = _valid_cards({
+            "cards": [
+                *cards,
+                *_fallback_flashcards(
+                    sentences,
+                    variation_index,
+                    previous_questions,
+                ),
+            ],
+        }, excluded_questions=previous_questions)
+    if len(cards) != STUDY_SET_ITEM_COUNT:
+        raise HTTPException(
+            status_code=422,
+            detail="Select notes with at least 10 distinct facts to generate 10 flashcards.",
+        )
+    deck = FlashcardDeck(
+        course_id=course.id,
+        topic=topic,
+        cards_json=json.dumps(cards),
+        kind="flashcards",
+    )
+    db.add(deck)
+    db.commit()
+    db.refresh(deck)
+    return {
+        "id": deck.id,
+        "kind": deck.kind,
+        "title": deck.topic,
+        "topic": deck.topic,
+        "cards": cards,
+        "createdAt": deck.created_at.isoformat(),
+    }
 
 
 @app.post("/api/courses/{course_id}/quizzes")
@@ -773,21 +1795,103 @@ def generate_quiz(course_id: int, payload: StudySourcesInput | None = None, user
     sentences = _sentences(documents)
     if not sentences:
         raise HTTPException(status_code=422, detail="Upload readable notes before creating a quiz")
+    (
+        variation,
+        previous_materials,
+        variation_index,
+        previous_questions,
+        previous_answers,
+    ) = _study_generation_context(db, course.id, "quiz")
     title = "Course review"
     questions: list[dict[str, Any]] = []
     if ai.groq_ready():
         schema = {"type": "object", "properties": {"title": {"type": "string"}, "questions": {"type": "array", "items": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}, "correctIndex": {"type": "integer"}, "explanation": {"type": "string"}}, "required": ["question", "options", "correctIndex", "explanation"]}}}, "required": ["title", "questions"]}
         try:
-            generated = ai.generate_json(f"Create 5 multiple-choice questions that test understanding of these notes. Each must have four distinct answer options, exactly one correct answer, a valid zero-based correctIndex, and a short explanation based only on the notes. Do not make the correct answer obvious by position.\n\n{_study_source(documents)}", schema)
-            title = str(generated.get("title", title))[:160]
-            candidate_questions = generated.get("questions", [])
-            if isinstance(candidate_questions, list):
-                questions = [item for item in candidate_questions if isinstance(item, dict) and isinstance(item.get("question"), str) and isinstance(item.get("options"), list) and len(item["options"]) == 4 and all(isinstance(option, str) for option in item["options"]) and isinstance(item.get("correctIndex"), int) and 0 <= item["correctIndex"] < 4 and isinstance(item.get("explanation"), str)][:10]
+            prompt = (
+                f"Create exactly {STUDY_SET_ITEM_COUNT} high-quality multiple-choice questions using only these course notes. "
+                "Choose a different learning target for every question; do not repeat a fact, question, "
+                "question stem, or correct answer. Vary the kind of thinking tested (recall, explain a "
+                "cause or result, compare related ideas, interpret a process, or apply a stated fact to a "
+                "brief scenario) when the notes support it. Do not invent facts or scenarios that require "
+                "outside knowledge. Avoid generic or repeated stems such as 'Which statement is supported "
+                "by the notes?' and do not make near-duplicate questions by swapping a topic name. Give each "
+                "question four distinct, plausible options, exactly one correct answer, a valid zero-based "
+                "correctIndex, and a concise explanation grounded in the notes. Vary correct-answer "
+                "positions. Cover different sections and concepts across the selected material.\n"
+                f"Variation focus: {variation}\n"
+                "Avoid repeating the wording, facts, or question angles in these previous saved quizzes "
+                f"where possible:\n{previous_materials or 'No previous saved quizzes.'}\n\n"
+                "Course notes:\n"
+                f"{_study_source(documents)}"
+            )
+            generated = ai.generate_json(prompt, schema)
+            generated_title = generated.get("title")
+            if isinstance(generated_title, str) and generated_title.strip():
+                title = generated_title.strip()[:160]
+            questions = _valid_quiz_questions(
+                generated,
+                excluded_questions=previous_questions,
+                excluded_answers=previous_answers,
+            )
         except Exception:
             logger.exception("Groq quiz generation failed for course %s", course.id)
-    if not questions:
-        questions = [{"question": "Which statement is supported by the course notes?", "options": [sentence, "The notes provide no relevant information.", "The opposite of the cited statement is true.", "None of the above."], "correctIndex": 0, "explanation": f"This answer is stated in the uploaded notes: {sentence}"} for sentence in sentences[:10]]
-    return {"title": title, "questions": questions}
+        if len(questions) < STUDY_SET_ITEM_COUNT:
+            try:
+                existing_questions = json.dumps(questions, ensure_ascii=False)
+                generated = ai.generate_json(
+                    f"Create exactly {STUDY_SET_ITEM_COUNT - len(questions)} additional multiple-choice "
+                    "questions. Each must test a different fact not already tested by these questions. "
+                    f"Do not repeat or paraphrase them: {existing_questions}\n\n"
+                    f"Use this variation focus: {variation}\n"
+                    "Avoid these previous saved quizzes where possible:\n"
+                    f"{previous_materials or 'No previous saved quizzes.'}\n\n"
+                    f"Use only the course notes below:\n{_study_source(documents)}",
+                    schema,
+                )
+                questions = _valid_quiz_questions(
+                    {
+                        "questions": [
+                            *questions,
+                            *_valid_quiz_questions(
+                                generated,
+                                excluded_questions=previous_questions,
+                                excluded_answers=previous_answers,
+                            ),
+                        ],
+                    },
+                    excluded_questions=previous_questions,
+                    excluded_answers=previous_answers,
+                )
+            except Exception:
+                logger.exception("Groq quiz retry failed for course %s", course.id)
+    if len(questions) < STUDY_SET_ITEM_COUNT:
+        questions = _valid_quiz_questions({
+            "questions": [
+                *questions,
+                *_fallback_quiz_questions(
+                    sentences,
+                    variation_index,
+                    previous_questions,
+                ),
+            ],
+        }, excluded_questions=previous_questions)
+    if len(questions) != STUDY_SET_ITEM_COUNT:
+        raise HTTPException(
+            status_code=422,
+            detail="Select notes with at least 10 distinct facts to generate a 10-question quiz.",
+        )
+    quiz = Quiz(course_id=course.id, title=title, questions_json=json.dumps(questions))
+    db.add(quiz)
+    db.commit()
+    db.refresh(quiz)
+    return {
+        "id": quiz.id,
+        "kind": "quiz",
+        "title": quiz.title,
+        "questions": questions,
+        "score": quiz.score,
+        "createdAt": quiz.created_at.isoformat(),
+    }
 
 
 @app.post("/api/quizzes/{quiz_id}/submit")
@@ -814,29 +1918,119 @@ def generate_summary(course_id: int, payload: StudySourcesInput | None = None, u
     sentences = _sentences(documents)
     if not sentences:
         raise HTTPException(status_code=422, detail="Upload readable notes before creating key takeaways")
-    cards: list[dict[str, str]] = []
+    variation, previous_materials, variation_index, _, previous_answers = (
+        _study_generation_context(db, course.id, "summary")
+    )
+    cards: list[dict[str, Any]] = []
     if ai.groq_ready():
-        schema = {"type": "object", "properties": {"takeaways": {"type": "array", "items": {"type": "string"}}}, "required": ["takeaways"]}
+        schema = {
+            "type": "object",
+            "properties": {
+                "takeaways": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "heading": {"type": "string"},
+                            "summary": {"type": "string"},
+                            "keyPoints": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                        },
+                        "required": ["heading", "summary", "keyPoints"],
+                    },
+                },
+            },
+            "required": ["takeaways"],
+        }
         try:
-            generated = ai.generate_json(f"Create up to 10 high-quality key takeaways from these course notes. Each takeaway must express one important concept in your own words, be specific and useful for exam revision, and be one to three sentences. Do not copy slide navigation, document titles, page headings, repeated text, or entire paragraphs. Use only facts supported by the notes. Return concise JSON.\n\n{_study_source(documents)}", schema)
-            takeaways = _valid_takeaways(generated)
-            cards = [{"question": "Key takeaway", "answer": item} for item in takeaways]
+            source_chunks = _study_source_chunks(documents)
+            if len(source_chunks) <= 2:
+                source_text = "\n\n".join(source_chunks)
+                prompt = (
+                    "Summarize the entire selected material as exam-ready key takeaways. Cover the "
+                    "important ideas across every included document, prioritizing core concepts, "
+                    "definitions, processes, cause-and-effect links, comparisons, formulas, examples, "
+                    "and important exceptions. Return up to 12 distinct takeaways with enough coverage "
+                    "for a student to review the material. Every item must have a short descriptive "
+                    "heading (2-8 words), a concise summary of at most 2 sentences and 240 characters, "
+                    "and 2-3 short keyPoints bullets. Keep each bullet to one idea and under 120 "
+                    "characters. Split unrelated concepts into separate takeaways. Exclude slide "
+                    "numbers, course codes, instructor names, learning-objective boilerplate, agenda "
+                    "or navigation text unless those details are actual course content. Do not copy "
+                    "whole paragraphs or invent facts.\n"
+                    f"Variation focus: {variation}\n"
+                    "Avoid repeating these previous takeaways and approaches where possible:\n"
+                    f"{previous_materials or 'No previous saved takeaways.'}\n\n"
+                    f"{source_text}"
+                )
+                generated = ai.generate_json(prompt, schema)
+                takeaways = _valid_takeaways(generated, excluded=previous_answers)
+            else:
+                takeaways = []
+                for index, source_chunk in enumerate(source_chunks, start=1):
+                    prompt = (
+                        f"Create up to 6 important study takeaways from section {index} of "
+                        f"{len(source_chunks)} in the selected material. Cover the distinct key ideas, "
+                        "definitions, processes, relationships, formulas, examples, and details worth "
+                        "remembering from this section. Every item must have a descriptive heading of "
+                        "2-8 words, a summary of at most 2 sentences and 240 characters, and 2-3 short "
+                        "keyPoints bullets (one idea per bullet, under 120 characters each). Exclude "
+                        "slide numbers, course codes, instructor names, learning-objective boilerplate, "
+                        "and navigation text. Do not repeat ideas or introduce facts not in this section.\n"
+                        f"Variation focus: {variation}\n"
+                        "Avoid repeating these previous takeaways and approaches where possible:\n"
+                        f"{previous_materials or 'No previous saved takeaways.'}\n\n"
+                        f"{source_chunk}"
+                    )
+                    generated = ai.generate_json(prompt, schema)
+                    takeaways.extend(
+                        _valid_takeaways(generated, limit=6, excluded=previous_answers)
+                    )
+                takeaways = _valid_takeaways(
+                    {"takeaways": takeaways},
+                    limit=None,
+                    excluded=previous_answers,
+                )
+            cards = [
+                {
+                    "question": "Key takeaway",
+                    "answer": item["summary"],
+                    "heading": item["heading"],
+                    "keyPoints": item["keyPoints"],
+                }
+                for item in takeaways
+            ]
         except Exception:
             logger.exception("Groq summary generation failed for course %s", course.id)
-        if not cards:
-            try:
-                generated = ai.generate_json(
-                    f"Create exactly 6 concise key takeaways from these notes. Return JSON with a takeaways array. "
-                    "Each item must be a specific concept in one or two sentences, not a title or copied paragraph. "
-                    f"Use only the notes below.\n\n{_study_source(documents)[:12000]}",
-                    schema,
-                )
-                cards = [{"question": "Key takeaway", "answer": item} for item in _valid_takeaways(generated)]
-            except Exception:
-                logger.exception("Groq summary retry failed for course %s", course.id)
     if not cards:
-        cards = [{"question": "Key takeaway", "answer": sentence} for sentence in sentences[:12] if len(sentence) >= 80][:12]
-    return {"title": f"{course.code} key takeaways", "cards": cards}
+        cards = [
+            _fallback_takeaway_card(sentence, index)
+            for index, sentence in enumerate(
+                _fallback_takeaways(
+                    sentences,
+                    variation_index=variation_index,
+                )
+            )
+        ]
+    title = f"{course.code} key takeaways"
+    deck = FlashcardDeck(
+        course_id=course.id,
+        topic=title,
+        cards_json=json.dumps(cards),
+        kind="summary",
+    )
+    db.add(deck)
+    db.commit()
+    db.refresh(deck)
+    return {
+        "id": deck.id,
+        "kind": deck.kind,
+        "title": deck.topic,
+        "cards": cards,
+        "createdAt": deck.created_at.isoformat(),
+    }
 
 
 def _syllabus_deadlines(text: str) -> list[dict[str, str]]:
@@ -924,6 +2118,24 @@ def create_study_plan(payload: PlanInput, user: User = Depends(current_user), db
             plan_tasks.append(task)
     db.commit()
     return {"courseId": course.id, "examDate": payload.exam_date.isoformat(), "hoursPerDay": payload.hours_per_day, "baselineQuizScore": round(average_score, 1) if average_score is not None else None, "tasks": [_task_json(task) for task in plan_tasks]}
+
+
+@app.delete("/api/plans/{course_id}")
+def delete_study_plan(course_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    course = _course(db, course_id, user.id)
+    plan_tasks = list(
+        db.scalars(
+            select(Task).where(
+                Task.owner_id == user.id,
+                Task.course_id == course.id,
+                Task.title.like("[Plan]%"),
+            )
+        )
+    )
+    for task in plan_tasks:
+        db.delete(task)
+    db.commit()
+    return {"deleted": len(plan_tasks)}
 
 
 @app.get("/api/analytics")

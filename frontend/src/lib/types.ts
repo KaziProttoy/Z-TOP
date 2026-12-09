@@ -1,9 +1,16 @@
 export type { ReactNode } from 'react';
 
-export type User = { id: number; name: string; email: string };
+export type User = {
+  id: number;
+  name: string;
+  email: string;
+  gender?: "male" | "female" | null;
+  dateOfBirth?: string | null;
+};
 export type StudentProfile = {
   name: string;
   email: string;
+  gender: "male" | "female" | null;
   photoAvailable: boolean;
   fatherName: string;
   motherName: string;
@@ -42,6 +49,7 @@ export type Course = {
   code: string;
   title: string;
   color: string;
+  lastAccessedAt?: string | null;
   documents: Doc[];
   deckCount: number;
   quizCount: number;
@@ -76,12 +84,21 @@ export type Message = {
   role: "user" | "assistant";
   text: string;
   citations?: Citation[];
+  attachmentName?: string;
+  attachmentTruncated?: boolean;
 };
 export type Asset = {
   id?: number;
+  kind?: "flashcards" | "quiz" | "summary";
+  createdAt?: string;
   title?: string;
   topic?: string;
-  cards?: { question: string; answer: string }[];
+  cards?: {
+    question: string;
+    answer: string;
+    heading?: string;
+    keyPoints?: string[];
+  }[];
   questions?: {
     question: string;
     options: string[];
@@ -110,5 +127,5 @@ export type Analytics = {
   dailyStudy: { date: string; minutes: number }[];
 };
 export type View =
-  "Overview" | "Courses" | "Z-Chat" | "Z-Study" | "Planner" | "Progress" | "Profile";
+  "Overview" | "Courses" | "Course Notes" | "Z-Chat" | "Z-Study" | "Planner" | "Progress" | "Profile";
 

@@ -9,18 +9,26 @@ function Test-TcpPort([int]$Port) {
 }
 
 if (-not (Test-TcpPort $backendPort)) {
-    $backendPython = Join-Path $repoRoot "backend\.venv\Scripts\python.exe"
-    if (Test-Path $backendPython) {
-        $backendCommand = "Set-Location '$repoRoot\backend'; & '$backendPython' -m uvicorn app.main:app --reload --port $backendPort"
+    $backendPython = Join-Path $repoRoot ".venv\Scripts\python.exe"
+    if (-not (Test-Path $backendPython)) {
+        $backendPython = (Get-Command python -ErrorAction Stop).Source
     }
-    else {
-        $backendCommand = "Set-Location '$repoRoot\backend'; python -m uvicorn app.main:app --reload --port $backendPort"
+    Start-Process -FilePath $backendPython `
+        -ArgumentList @("-m", "uvicorn", "app.main:app", "--reload", "--host", "127.0.0.1", "--port", "$backendPort") `
+        -WorkingDirectory (Join-Path $repoRoot "backend")
+
+    $attempt = 0
+    while ($attempt -lt 30 -and -not (Test-TcpPort $backendPort)) {
+        Start-Sleep -Seconds 1
+        $attempt++
     }
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", $backendCommand
+    if (-not (Test-TcpPort $backendPort)) {
+        throw "The API did not start listening on port $backendPort. Check the backend PowerShell window for startup errors."
+    }
 }
 
 if (-not (Test-TcpPort $frontendPort)) {
-    $frontendCommand = "Set-Location '$repoRoot\frontend'; npm.cmd run dev"
+    $frontendCommand = "Set-Location '$repoRoot\frontend'; npm.cmd run dev:next"
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $frontendCommand
 }
 

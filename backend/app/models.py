@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):
@@ -14,6 +14,9 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120))
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    gender: Mapped[str | None] = mapped_column(String(6), nullable=True)
+    profile_photo_extension: Mapped[str | None] = mapped_column(String(8), nullable=True)
     password_salt: Mapped[str] = mapped_column(String(64))
     password_hash: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -52,6 +55,7 @@ class Course(Base):
     code: Mapped[str] = mapped_column(String(30))
     title: Mapped[str] = mapped_column(String(160))
     color: Mapped[str] = mapped_column(String(24), default="#2e7966")
+    last_accessed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     owner: Mapped[User] = relationship(back_populates="courses")
     documents: Mapped[list[CourseDocument]] = relationship(back_populates="course", cascade="all, delete-orphan")
     decks: Mapped[list[FlashcardDeck]] = relationship(back_populates="course", cascade="all, delete-orphan")
@@ -87,6 +91,7 @@ class FlashcardDeck(Base):
     course_id: Mapped[int] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
     topic: Mapped[str] = mapped_column(String(160))
     cards_json: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(20), default="flashcards", server_default="flashcards")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     course: Mapped[Course] = relationship(back_populates="decks")
 
@@ -130,5 +135,34 @@ class ChatMessage(Base):
     citations_json: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     session: Mapped[ChatSession] = relationship(back_populates="messages")
+
+
+class GeneralChatSession(Base):
+    __tablename__ = "general_chat_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    course_id: Mapped[int | None] = mapped_column(ForeignKey("courses.id", ondelete="SET NULL"), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+    messages: Mapped[list[GeneralChatMessage]] = relationship(back_populates="session", cascade="all, delete-orphan")
+
+
+class GeneralChatMessage(Base):
+    __tablename__ = "general_chat_messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    session_id: Mapped[int] = mapped_column(ForeignKey("general_chat_sessions.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(12))
+    content: Mapped[str] = mapped_column(Text)
+    citations_json: Mapped[str] = mapped_column(Text, default="[]")
+    attachment_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    attachment_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attachment_truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    session: Mapped[GeneralChatSession] = relationship(back_populates="messages")
 
 
