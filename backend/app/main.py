@@ -1197,7 +1197,10 @@ def _is_study_boilerplate(text: str) -> bool:
     return bool(re.match(
         r"^(?:learning outcomes?|learning objectives?|course objectives?|agenda|"
         r"table of contents|contents?|instructor\b|presented by\b|course code\b|"
-        r"by the end of (?:this )?(?:lecture|lesson|course|presentation)\b)",
+        r"by the end of (?:this )?(?:lecture|lesson|course|presentation)\b|"
+        r"(?:explain|discuss|read|identify|distinguish|describe|compare|apply|"
+        r"analyze|analyse|understand)\b|from .{3,}\s+to .{3,}$|"
+        r"[a-z]{2,}\s*\d{2,}\s*[-–:])",
         normalized,
     ))
 
@@ -1439,7 +1442,15 @@ def _valid_cards(
         answer = answer.strip()
         if len(question) > 240 or len(answer) < 20 or len(answer) > 320:
             continue
-        if question.lower().startswith(("what is the main idea of this statement?", "what does this passage explain?")):
+        if re.search(
+            r"\b(?:this note|these notes|the source|this passage|this statement)\b",
+            question,
+            re.IGNORECASE,
+        ) or question.lower().startswith((
+            "what is the key idea in this note?",
+            "which fact should you remember from this note?",
+            "what should you recall from this note?",
+        )):
             continue
         raw_points = item.get("keyPoints", [])
         if not isinstance(raw_points, list):
@@ -1477,40 +1488,99 @@ def _fallback_flashcards(
     excluded_questions: set[str] | None = None,
     excluded_answers: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    prompts = (
-        "What is the key idea in this note?",
-        "Which fact should you remember from this note?",
-        "What process or relationship does this note describe?",
-        "What does this note explain about the topic?",
-        "Which detail from this note is important?",
-        "What outcome does this note identify?",
-        "Which cause or effect is described in this note?",
-        "What role does the main concept play in this note?",
-        "Which definition or principle is stated here?",
-        "What should you recall from this note?",
+    question_stems = (
+        "Complete the statement: ",
+        "Fill in the missing concept: ",
+        "Which concept completes this statement? ",
+        "Name the missing subject: ",
+        "Recall the missing concept: ",
+        "Identify the term that completes this statement: ",
+        "Finish the source-based statement: ",
+        "Which term belongs in the blank? ",
+        "Supply the missing concept: ",
+        "Recall the missing term: ",
     )
+    stem_index = len(excluded_questions or ()) // STUDY_SET_ITEM_COUNT
+    stem = question_stems[stem_index % len(question_stems)]
     cards: list[dict[str, Any]] = []
-    candidates = [
-        sentence
-        for sentence in sentences
-        if _study_text_identity(sentence) not in (excluded_answers or set())
-    ]
-    selected_sentences = [
-        candidates[(index + variation_index) % len(candidates)]
-        for index in range(min(len(candidates), STUDY_SET_ITEM_COUNT))
-    ]
-    for index, sentence in enumerate(selected_sentences):
+    facts = _fallback_study_facts(sentences)
+    if facts and variation_index:
+        offset = variation_index % len(facts)
+        facts = facts[offset:] + facts[:offset]
+    for fact in facts:
+        sentence = fact["sentence"]
         answer = _shorten_study_text(sentence, 300)
-        excerpt = _shorten_study_text(sentence.rstrip(".!?").strip(), 160)
-        question = f'{prompts[(index + variation_index * 3) % len(prompts)]} "{excerpt}"'
-        if _study_text_identity(question) in (excluded_questions or set()):
+        question = f"{stem}{fact['question']}"
+        if (
+            _study_text_identity(question) in (excluded_questions or set())
+            or _study_text_identity(answer) in (excluded_answers or set())
+        ):
             continue
         cards.append({
             "question": question,
             "answer": answer,
             "keyPoints": _study_text_points(sentence),
         })
+        if len(cards) == STUDY_SET_ITEM_COUNT:
+            break
     return cards
+
+
+def _fallback_study_facts(sentences: list[str]) -> list[dict[str, str]]:
+    action_patterns = (
+        re.compile(
+            r"\b(?:can|may|might|will|must|should)\s+(?:be\s+)?"
+            r"(?:used|stored|transported|converted|absorbed|released|produced|"
+            r"increased|decreased|increase|decrease|enter|exit|regulate|"
+            r"cause|prevent|provide)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:converts?|absorbs?|releases?|produces?|uses?|requires?|"
+            r"regulates?|affects?|increases?|decreases?|enters?|exits?|"
+            r"causes?|prevents?|provides?|depends\s+on|consists\s+of|"
+            r"results?\s+in|is\s+transported|are\s+transported)\b",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            r"\b(?:is|are|was|were)\s+(?:called|known\s+as|defined\s+as)\b",
+            re.IGNORECASE,
+        ),
+    )
+    conditional_starts = ("when ", "if ", "because ", "although ", "while ")
+    facts: list[dict[str, str]] = []
+    for raw_sentence in sentences:
+        sentence = re.sub(r"\s+", " ", raw_sentence).strip()
+        matches = sorted(
+            (match for pattern in action_patterns for match in pattern.finditer(sentence)),
+            key=lambda match: match.start(),
+        )
+        for match in matches:
+            subject = sentence[:match.start()].rsplit(",", 1)[-1].strip()
+            if (
+                not subject
+                or subject.casefold().startswith(conditional_starts)
+                or len(subject.split()) > 8
+            ):
+                continue
+            question = re.sub(re.escape(subject), "____", sentence, count=1)
+            facts.append({
+                "sentence": sentence,
+                "question": question,
+                "answer": subject,
+            })
+            break
+        else:
+            # Keep uncommon sentence structures usable without inventing a question.
+            words = re.findall(r"[A-Za-z][A-Za-z'-]*", sentence)
+            if len(words) >= 3:
+                subject = " ".join(words[:2])
+                facts.append({
+                    "sentence": sentence,
+                    "question": re.sub(re.escape(subject), "____", sentence, count=1),
+                    "answer": subject,
+                })
+    return facts
 
 
 def _fallback_quiz_questions(
@@ -1519,49 +1589,56 @@ def _fallback_quiz_questions(
     excluded_questions: set[str] | None = None,
     excluded_answers: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    prompts = (
-        "What does the source say about {topic}?",
-        "Which role or action does the source attribute to {topic}?",
-        "What outcome involving {topic} is described?",
-        "How do the notes characterize {topic}?",
-        "Which relationship involving {topic} is stated?",
-        "What important detail about {topic} appears in the notes?",
-        "Which effect of {topic} is supported by the source?",
-        "How is {topic} connected to the described process?",
-        "Which description of {topic} matches the material?",
-        "What should you remember about {topic} from these notes?",
+    question_stems = (
+        "Complete the statement: ",
+        "Which term completes the statement? ",
+        "Fill in the missing concept: ",
+        "What belongs in the blank? ",
+        "Choose the missing subject: ",
+        "Identify the missing course concept: ",
+        "Finish the statement: ",
+        "Which concept completes this source statement? ",
+        "Supply the missing term: ",
+        "Recall the missing concept: ",
     )
-    ignored_topics = {"a", "an", "according", "in", "it", "on", "the", "this", "these"}
+    stem_index = len(excluded_questions or ()) // STUDY_SET_ITEM_COUNT
+    stem = question_stems[stem_index % len(question_stems)]
     questions: list[dict[str, Any]] = []
-    candidates = [
-        sentence
-        for sentence in sentences
-        if _study_text_identity(sentence) not in (excluded_answers or set())
-    ]
-    selected_sentences = [
-        candidates[(index + variation_index) % len(candidates)]
-        for index in range(min(len(candidates), STUDY_SET_ITEM_COUNT))
-    ]
-    for index, sentence in enumerate(selected_sentences):
-        words = re.findall(r"[A-Za-z][A-Za-z'-]*", sentence)
-        topic = next((word for word in words if word.casefold() not in ignored_topics), "this topic")
-        distractors = [
-            f"The notes do not discuss {topic}.",
-            f"The notes describe the opposite effect for {topic}.",
-            f"The notes attribute this fact to something other than {topic}.",
-        ]
-        correct_index = (index + variation_index) % 4
-        options = distractors
-        options.insert(correct_index, sentence)
-        question = prompts[(index + variation_index * 3) % len(prompts)].format(topic=topic)
-        if _study_text_identity(question) in (excluded_questions or set()):
+    facts = _fallback_study_facts(sentences)
+    if facts and variation_index:
+        offset = variation_index % len(facts)
+        facts = facts[offset:] + facts[:offset]
+    answer_pool = list(dict.fromkeys(
+        fact["answer"]
+        for fact in facts
+        if _study_text_identity(fact["answer"]) not in (excluded_answers or set())
+    ))
+    for fact in facts:
+        answer = fact["answer"]
+        question = f"{stem}{fact['question']}"
+        if (
+            _study_text_identity(question) in (excluded_questions or set())
+            or _study_text_identity(answer) in (excluded_answers or set())
+        ):
             continue
+        distractors = [
+            candidate
+            for candidate in answer_pool
+            if _study_text_identity(candidate) != _study_text_identity(answer)
+        ][:3]
+        if len(distractors) != 3:
+            continue
+        correct_index = (len(questions) + variation_index) % 4
+        options = distractors
+        options.insert(correct_index, answer)
         questions.append({
             "question": question,
             "options": options,
             "correctIndex": correct_index,
-            "explanation": f"The notes state that {sentence}",
+            "explanation": f"The notes state: {fact['sentence']}",
         })
+        if len(questions) == STUDY_SET_ITEM_COUNT:
+            break
     return questions
 
 
@@ -1599,6 +1676,19 @@ def _valid_quiz_questions(
         question = re.sub(r"\s+", " ", question).strip()
         options = [re.sub(r"\s+", " ", option).strip() for option in options]
         explanation = re.sub(r"\s+", " ", explanation).strip()
+        if re.search(
+            r"\b(?:the notes|these notes|this source|the source)\b",
+            question,
+            re.IGNORECASE,
+        ) or any(
+            re.match(
+                r"^(?:the notes|these notes|this source|the source)\b",
+                option,
+                re.IGNORECASE,
+            )
+            for option in options
+        ):
+            continue
         question_identity = _study_text_identity(question)
         option_identities = [_study_text_identity(option) for option in options]
         answer_identity = option_identities[correct_index]
@@ -1711,8 +1801,12 @@ def _fallback_takeaways(
 
 
 def _fallback_takeaway_card(text: str, index: int) -> dict[str, Any]:
-    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text)
-    heading = " ".join(words[:7]).strip()[:80] or f"Key idea {index + 1}"
+    fact = _fallback_study_facts([text])
+    heading = fact[0]["answer"].strip(" -*\t\r\n") if fact else ""
+    if not heading:
+        words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text)
+        heading = " ".join(words[:5]).strip()
+    heading = heading[:80] or f"Key idea {index + 1}"
     key_points = _study_text_points(text)
     return {
         "question": "Key takeaway",
@@ -1874,7 +1968,9 @@ def generate_flashcards(course_id: int, payload: StudySourcesInput | None = None
                 "most two concise sentences, and 2 or 3 short keyPoints bullets (each one clear fact "
                 "or step, not a paragraph). Keep the answer under 280 characters. Do not repeat a "
                 "question or answer, use generic passage-based prompts, or invent information. Cover "
-                "different parts of the notes and preserve important formulas and definitions.\n"
+                "different parts of the notes and preserve important formulas and definitions. "
+                "Ignore course codes, slide titles, headings, and assignment instructions; ask about "
+                "the underlying course concept rather than quoting a heading as the answer.\n"
                 f"Variation focus: {variation}\n"
                 "Avoid repeating the wording or question angles from these previous saved sets where "
                 f"possible:\n{previous_materials or 'No previous saved sets.'}\n\n"
@@ -1980,9 +2076,12 @@ def generate_quiz(course_id: int, payload: StudySourcesInput | None = None, user
                 "brief scenario) when the notes support it. Do not invent facts or scenarios that require "
                 "outside knowledge. Avoid generic or repeated stems such as 'Which statement is supported "
                 "by the notes?' and do not make near-duplicate questions by swapping a topic name. Give each "
-                "question four distinct, plausible options, exactly one correct answer, a valid zero-based "
+                "question four distinct, plausible course-content options, exactly one correct answer, a valid zero-based "
                 "correctIndex, and a concise explanation grounded in the notes. Vary correct-answer "
-                "positions. Cover different sections and concepts across the selected material.\n"
+                "positions. Distractors should reflect realistic confusions between related concepts, "
+                "not meta-responses about what the notes do or do not say. Ignore course codes, slide "
+                "titles, headings, and assignment instructions. Cover different sections and concepts "
+                "across the selected material.\n"
                 f"Variation focus: {variation}\n"
                 "Avoid repeating the wording, facts, or question angles in these previous saved quizzes "
                 f"where possible:\n{previous_materials or 'No previous saved quizzes.'}\n\n"
@@ -2132,7 +2231,8 @@ def generate_summary(course_id: int, payload: StudySourcesInput | None = None, u
                     "characters. Split unrelated concepts into separate takeaways. Exclude slide "
                     "numbers, course codes, instructor names, learning-objective boilerplate, agenda "
                     "or navigation text unless those details are actual course content. Do not copy "
-                    "whole paragraphs or invent facts.\n"
+                    "whole paragraphs or invent facts. Ignore slide titles, headings, and assignment "
+                    "instructions; describe the actual concepts rather than repeat a title.\n"
                     f"Variation focus: {variation}\n"
                     "Avoid repeating these previous takeaways and approaches where possible:\n"
                     f"{previous_materials or 'No previous saved takeaways.'}\n\n"

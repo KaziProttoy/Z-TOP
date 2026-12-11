@@ -5794,14 +5794,16 @@ function StudyResult({
     );
   return (
     <div className="study-result">
-      <p className="eyebrow">{asset.cards?.length ?? 0} FLASHCARDS</p>
+      <p className="eyebrow">
+        {asset.cards?.length ?? 0} {asset.kind === "summary" ? "KEY TAKEAWAYS" : "FLASHCARDS"}
+      </p>
       <h3>{asset.topic ?? "Key ideas"}</h3>
       <div className="flashcard-list">
         {(asset.cards ?? []).slice(0, 8).map((card, index) => (
           <details className="flashcard" key={index}>
             <summary>
               <span>{String(index + 1).padStart(2, "0")}</span>
-              {card.question}
+              {asset.kind === "summary" ? card.heading ?? card.question : card.question}
               <ChevronDown size={16} />
             </summary>
             <div className="flashcard-answer">

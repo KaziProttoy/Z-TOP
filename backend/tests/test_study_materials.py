@@ -96,6 +96,19 @@ class StudyMaterialTests(unittest.TestCase):
         )
         self.assertEqual(len(flashcards["cards"]), 10)
         self.assertEqual(len(quiz["questions"]), 10)
+        self.assertTrue(all(
+            card["question"].startswith("Complete the statement: ")
+            for card in flashcards["cards"]
+        ))
+        self.assertTrue(all(
+            question["question"].startswith("Complete the statement: ")
+            and all(
+                not option.casefold().startswith(("the notes", "these notes"))
+                for option in question["options"]
+            )
+            for question in quiz["questions"]
+        ))
+        self.assertEqual(summary["cards"][0]["heading"], "Photosynthesis")
         self.assertEqual(
             len({question["question"] for question in quiz["questions"]}),
             len(quiz["questions"]),
@@ -702,6 +715,21 @@ class StudyMaterialTests(unittest.TestCase):
         )
 
         self.assertEqual(_sentences([document]), [f"1. {first}", f"2. {second}"])
+
+    def test_study_sentences_skip_course_titles_and_slide_instructions(self):
+        fact = "Photosynthesis converts light energy into chemical energy in green plants."
+        document = CourseDocument(
+            file_name="slides.txt",
+            content=(
+                "DS421 - MACHINE LEARNING DRIVEN DATA ANALYSIS I\n"
+                "Explain what a recommendation system is and why it matters.\n"
+                "From information overload to personalised experience.\n"
+                f"{fact}"
+            ),
+            pages_json=json.dumps([[1, ""]]),
+        )
+
+        self.assertEqual(_sentences([document]), [fact])
 
 
 if __name__ == "__main__":
