@@ -285,6 +285,15 @@ class StudyMaterialTests(unittest.TestCase):
 
         self.assertEqual(len(first_flashcards["cards"]), 10)
         self.assertEqual(len(second_flashcards["cards"]), 10)
+        self.assertEqual(
+            first_flashcards["cards"][0]["question"],
+            "What does Photosynthesis convert?",
+        )
+        self.assertNotIn("note", first_flashcards["cards"][0]["question"].casefold())
+        self.assertNotIn(
+            first_flashcards["cards"][0]["answer"].casefold(),
+            first_flashcards["cards"][0]["question"].casefold(),
+        )
         self.assertTrue({
             card["question"] for card in first_flashcards["cards"]
         }.isdisjoint({
@@ -306,6 +315,29 @@ class StudyMaterialTests(unittest.TestCase):
             [card["answer"] for card in first_summary["cards"]],
             [card["answer"] for card in second_summary["cards"]],
         )
+
+    def test_flashcard_fallback_ignores_note_metadata(self):
+        self.document.content = (
+            "Course Name: Machine Learning Driven Data Analysis II and\n"
+            "Lab Report – NumPy, Neural Networks and CNNs\n"
+            f"{self.document.content}"
+        )
+        self.db.commit()
+
+        with patch("app.main.ai.groq_ready", return_value=False):
+            flashcards = generate_flashcards(
+                self.course.id,
+                StudySourcesInput(document_ids=[self.document.id]),
+                self.user,
+                self.db,
+            )
+
+        self.assertEqual(len(flashcards["cards"]), 10)
+        self.assertFalse(any(
+            "course name" in card["answer"].casefold()
+            or "lab report" in card["answer"].casefold()
+            for card in flashcards["cards"]
+        ))
 
 
     def test_dashboard_course_query_count_does_not_grow_per_course(self):
@@ -591,6 +623,9 @@ class StudyMaterialTests(unittest.TestCase):
         ]
         self.assertIn("Previously used flashcard prompt", flashcard_prompt)
         self.assertIn("Emphasize definitions, functions", flashcard_prompt)
+        self.assertIn("standalone exam question", flashcard_prompt)
+        self.assertIn("never mention 'the note'", flashcard_prompt)
+        self.assertIn("never quote or copy a whole source sentence", flashcard_prompt)
         self.assertIn("Previously used takeaway", summary_prompt)
         self.assertIn("Emphasize key definitions", summary_prompt)
         self.assertIn("keyPoints", summary_prompt)
@@ -672,6 +707,15 @@ class StudyMaterialTests(unittest.TestCase):
                     "keyPoints": ["First clear fact", "Second clear fact"],
                 }]
             }, require_key_points=True),
+            [],
+        )
+        self.assertEqual(
+            _valid_cards({
+                "cards": [{
+                    "question": 'What is the key idea in this note? "Photosynthesis converts light energy into chemical energy in green plants."',
+                    "answer": "Photosynthesis converts light energy into chemical energy in green plants.",
+                }]
+            }),
             [],
         )
         self.assertEqual(

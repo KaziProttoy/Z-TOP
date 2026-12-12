@@ -1195,7 +1195,8 @@ def _selected_study_documents(course: Course, document_ids: list[int] | None) ->
 def _is_study_boilerplate(text: str) -> bool:
     normalized = re.sub(r"^\d{1,2}[.)]?\s*", "", text.casefold()).strip()
     return bool(re.match(
-        r"^(?:learning outcomes?|learning objectives?|course objectives?|agenda|"
+        r"^(?:course name\b|lab report\b|document title\b|note title\b|file name\b|"
+        r"learning outcomes?|learning objectives?|course objectives?|agenda|"
         r"table of contents|contents?|instructor\b|presented by\b|course code\b|"
         r"by the end of (?:this )?(?:lecture|lesson|course|presentation)\b)",
         normalized,
@@ -1439,7 +1440,17 @@ def _valid_cards(
         answer = answer.strip()
         if len(question) > 240 or len(answer) < 20 or len(answer) > 320:
             continue
+        if re.search(
+            r"\b(?:this|the|these)\s+(?:course\s+)?(?:notes?|passage|source|text)\b|"
+            r"\bfrom\s+(?:the\s+)?notes?\b",
+            question,
+            flags=re.IGNORECASE,
+        ):
+            continue
         if question.lower().startswith(("what is the main idea of this statement?", "what does this passage explain?")):
+            continue
+        answer_identity = _study_text_identity(answer)
+        if len(answer_identity) >= 25 and answer_identity in _study_text_identity(question):
             continue
         raw_points = item.get("keyPoints", [])
         if not isinstance(raw_points, list):
@@ -1458,7 +1469,6 @@ def _valid_cards(
         ):
             continue
         identity = _study_text_identity(question)
-        answer_identity = _study_text_identity(answer)
         if identity in seen_questions or answer_identity in seen_answers:
             continue
         seen_questions.add(identity)
@@ -1471,40 +1481,140 @@ def _valid_cards(
     return valid[:limit]
 
 
+def _fallback_flashcard_question(sentence: str, variation_index: int) -> str | None:
+    text = re.sub(r"^\d{1,2}[.)]?\s*", "", sentence).strip().rstrip(".!?")
+    variation = variation_index % 3
+
+    conditional = re.match(
+        r"^When\s+(.+?)\s+(?:is|are)\s+(limited|low|scarce),\s*"
+        r"(.+?)\s+(?:can|may|will)\s+(increase|decrease|decline|fall|rise)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if conditional:
+        condition, state, result, _ = conditional.groups()
+        questions = (
+            f"What happens to {result} when {condition} is {state}?",
+            f"How does limiting {condition} affect {result}?",
+            f"What happens to {result} under limited {condition}?",
+        )
+        return questions[variation]
+
+    passive = re.match(
+        r"^(.+?)\s+(?:can|may|will|must)\s+be\s+(used|stored|transported)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if passive:
+        subject, verb = passive.groups()
+        questions = {
+            "used": (
+                f"How can {subject} be used?",
+                f"For what purpose can {subject} be used?",
+                f"What use can be made of {subject}?",
+            ),
+            "stored": (
+                f"Where can {subject} be stored?",
+                f"How can {subject} be stored?",
+                f"In what form can {subject} be stored?",
+            ),
+            "transported": (
+                f"Where can {subject} be transported?",
+                f"How can {subject} be transported?",
+                f"What carries {subject}?",
+            ),
+        }[verb.casefold()]
+        return questions[variation]
+
+    actions = (
+        ("absorb", r"absorbs?|absorb", "substance", "absorbed", "What"),
+        ("convert", r"converts?|convert", "energy form", "converted", "What"),
+        ("release", r"releases?|release", "substance", "released", "What"),
+        ("produce", r"produces?|produce", "product", "produced", "What"),
+        ("use", r"uses?|use", "resource", "used", "What"),
+        ("require", r"requires?|require", "resource", "required", "What"),
+        ("transport", r"transports?|transport", "substance", "transported", "What"),
+        ("store", r"stores?|store", "substance", "stored", "What"),
+        ("affect", r"affects?|affect", "process", "affected", "What"),
+        ("increase", r"increases?|increase", "rate", "increased", "What"),
+        ("decrease", r"decreases?|decrease", "rate", "decreased", "What"),
+        ("cause", r"causes?|cause", "effect", "caused", "What"),
+        ("regulate", r"regulates?|regulate", "process", "regulated", "What"),
+        ("enter", r"enters?|enter", "location", "entered", "Where"),
+        ("depend on", r"depends on|depend on", "factor", "dependent", "What"),
+    )
+    for base_verb, forms, object_type, participle, question_word in actions:
+        match = re.match(
+            rf"^(.+?)\s+(?:(can|may|will|must|should)\s+)?"
+            rf"({forms})\s+(.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            continue
+        subject, modal, _, _ = match.groups()
+        subject = subject.strip()
+        last_word = subject.casefold().split()[-1].strip(".,;:()")
+        auxiliary = "do" if last_word.endswith("s") and not last_word.endswith(("ss", "us", "is")) else "does"
+        modal = f"{modal.casefold()} " if modal else ""
+        final_question = f"What is {participle} by {subject}?"
+        if base_verb == "depend on":
+            final_question = f"Which factor does {subject} rely on?"
+        elif base_verb == "enter":
+            final_question = f"Into what area does {subject} enter?"
+        questions = (
+            f"{question_word} {modal}{auxiliary if not modal else ''} {subject} {base_verb}?",
+            f"Which {object_type} {modal}{auxiliary if not modal else ''} {subject} {base_verb}?",
+            final_question,
+        )
+        return re.sub(r"\s+", " ", questions[variation]).strip()
+
+    definition = re.match(
+        r"^(.+?)\s+(?:is|are|was|were)\s+(?:defined as|known as|called)\s+(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if definition:
+        subject = definition.group(1).strip()
+        return (
+            f"How is {subject} defined?",
+            f"What is {subject} known as?",
+            f"What term describes {subject}?",
+        )[variation]
+
+    copula = re.match(r"^(.+?)\s+(?:is|are|was|were)\s+(.+)$", text, flags=re.IGNORECASE)
+    if copula:
+        subject = copula.group(1).strip()
+        return (
+            f"What is {subject}?",
+            f"How would you describe {subject}?",
+            f"What characteristic does {subject} have?",
+        )[variation]
+    return None
+
+
 def _fallback_flashcards(
     sentences: list[str],
     variation_index: int = 0,
     excluded_questions: set[str] | None = None,
     excluded_answers: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    prompts = (
-        "What is the key idea in this note?",
-        "Which fact should you remember from this note?",
-        "What process or relationship does this note describe?",
-        "What does this note explain about the topic?",
-        "Which detail from this note is important?",
-        "What outcome does this note identify?",
-        "Which cause or effect is described in this note?",
-        "What role does the main concept play in this note?",
-        "Which definition or principle is stated here?",
-        "What should you recall from this note?",
-    )
     cards: list[dict[str, Any]] = []
-    candidates = [
-        sentence
-        for sentence in sentences
-        if _study_text_identity(sentence) not in (excluded_answers or set())
-    ]
-    selected_sentences = [
+    candidates: list[tuple[str, str]] = []
+    for sentence in sentences:
+        if _study_text_identity(sentence) in (excluded_answers or set()):
+            continue
+        for offset in range(3):
+            question = _fallback_flashcard_question(sentence, variation_index + offset)
+            if question and _study_text_identity(question) not in (excluded_questions or set()):
+                candidates.append((sentence, question))
+                break
+    selected_candidates = [
         candidates[(index + variation_index) % len(candidates)]
         for index in range(min(len(candidates), STUDY_SET_ITEM_COUNT))
-    ]
-    for index, sentence in enumerate(selected_sentences):
+    ] if candidates else []
+    for sentence, question in selected_candidates:
         answer = _shorten_study_text(sentence, 300)
-        excerpt = _shorten_study_text(sentence.rstrip(".!?").strip(), 160)
-        question = f'{prompts[(index + variation_index * 3) % len(prompts)]} "{excerpt}"'
-        if _study_text_identity(question) in (excluded_questions or set()):
-            continue
         cards.append({
             "question": question,
             "answer": answer,
@@ -1870,11 +1980,14 @@ def generate_flashcards(course_id: int, payload: StudySourcesInput | None = None
             prompt = (
                 f"Create exactly {STUDY_SET_ITEM_COUNT} high-quality question-and-answer flashcards "
                 "using only these course notes. Each card must test a different fact, definition, "
-                "process, or relationship. Use a specific, natural question, a direct answer of at "
-                "most two concise sentences, and 2 or 3 short keyPoints bullets (each one clear fact "
-                "or step, not a paragraph). Keep the answer under 280 characters. Do not repeat a "
-                "question or answer, use generic passage-based prompts, or invent information. Cover "
-                "different parts of the notes and preserve important formulas and definitions.\n"
+                "process, or relationship. Write each question as a specific, standalone exam question "
+                "about the concept itself; never mention 'the note', 'the passage', or 'the source', and "
+                "never quote or copy a whole source sentence into the question. The answer must directly "
+                "answer its question with an accurate explanation, not simply repeat the question. Use at "
+                "most two concise sentences and keep it under 280 characters. Add 2 or 3 short keyPoints "
+                "bullets (each one clear fact or step, not a paragraph). Do not repeat a question or answer "
+                "or invent information. Cover different parts of the notes and preserve important formulas "
+                "and definitions.\n"
                 f"Variation focus: {variation}\n"
                 "Avoid repeating the wording or question angles from these previous saved sets where "
                 f"possible:\n{previous_materials or 'No previous saved sets.'}\n\n"
@@ -1898,7 +2011,9 @@ def generate_flashcards(course_id: int, payload: StudySourcesInput | None = None
                 generated = ai.generate_json(
                     f"Create exactly {STUDY_SET_ITEM_COUNT - len(cards)} additional flashcards. "
                     "Every card must test a new fact or relationship not covered by these existing cards. "
-                    f"Do not repeat or paraphrase any of them: {existing_cards}\n\n"
+                    "Ask specific, standalone questions about the concepts, not about 'the note' or "
+                    "'the passage'; never copy a full source sentence into a question. Answers must "
+                    f"directly answer the question. Do not repeat or paraphrase any of them: {existing_cards}\n\n"
                     f"Use this variation focus: {variation}\n"
                     "Avoid repeating these previous saved sets where possible:\n"
                     f"{previous_materials or 'No previous saved sets.'}\n\n"
